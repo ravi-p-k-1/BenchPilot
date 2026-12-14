@@ -1,22 +1,25 @@
 <mujoco model="lab_stations">
   <!-- Four static stations: deck (pickup zone), plate reader, incubator, hotel/rack.
        Each platform is 0.2 x 0.16 x 0.05m, topped with a 4-wall nest sized to the SBS
-       plate's footprint (assets/labware/plate.xml) plus 10mm clearance per side, so a
-       plate dropped in roughly settles into place. Positions are world (x, y), robot
-       base at the origin; all four are within the Panda's ~0.855m reach.
-       Nest wall numbers: plate half-extent (0.06388, 0.04274) + 0.01 clearance
-       = nest half (0.07388, 0.05274); walls are 6mm thick, 20mm tall (platform top
-       is at z=0.05, so walls run z=0.05 to z=0.07 -- taller than the 14.4mm plate so
-       it's held in, but open at the top for a vertical grasp approach. -->
+       plate's footprint (assets/labware/plate.xml) plus clearance, so a plate dropped
+       in roughly settles into place. Positions are world (x, y), robot base at the
+       origin; all four are within the Panda's ~0.855m reach.
+       Nest wall numbers: plate half-extent (0.06388, 0.04274) + 20mm clearance
+       (A3 finding -- see NOTES.md: the original 10mm clearance left the fully-open
+       92mm gripper only ~6.5mm per side versus a ~1.5cm IK positioning error, wedging
+       the fingertip pads against the walls instead of letting them close) = nest half
+       (0.08388, 0.06274); walls are 6mm thick, 20mm tall (platform top is at z=0.05,
+       so walls run z=0.05 to z=0.07 -- taller than the 14.4mm plate so it's held in,
+       but open at the top for a vertical grasp approach. -->
   <default>
     <default class="station_platform">
       <geom type="box" size="0.1 0.08 0.025" pos="0 0 0.025"/>
     </default>
     <default class="nest_wall_ns">
-      <geom type="box" size="0.07688 0.003 0.01" pos="0 0 0.06"/>
+      <geom type="box" size="0.08688 0.003 0.01" pos="0 0 0.06"/>
     </default>
     <default class="nest_wall_ew">
-      <geom type="box" size="0.003 0.05574 0.01" pos="0 0 0.06"/>
+      <geom type="box" size="0.003 0.06574 0.01" pos="0 0 0.06"/>
     </default>
   </default>
 
@@ -29,22 +32,24 @@
   </asset>
 
   <worldbody>
-    <!-- Deck / pickup zone: plate starts here, randomized +/-3cm xy, +/-15deg yaw (A3). -->
+    <!-- Deck / pickup zone: plate starts here, randomized +/-3cm xy, +/-15deg yaw (A3).
+         No nest walls here (PLAN.md section 3 only calls it a "pickup zone", unlike the
+         reader's precision nest) -- A3 found that walls at the deck caused a real bug:
+         the randomized yaw means the gripper approaches rotated to match the plate, so
+         a rotated open-gripper footprint doesn't fit the same axis-aligned nest opening
+         an unrotated approach would, clipping a wall corner. The reader never hits this
+         since the expert re-orients the plate to yaw=0 before approaching it. -->
     <body name="deck" pos="0.45 0.30 0">
       <geom name="deck_platform" class="station_platform" material="deck_material"/>
-      <geom name="deck_wall_front" class="nest_wall_ns" pos="0 0.05274 0.06" material="deck_material"/>
-      <geom name="deck_wall_back" class="nest_wall_ns" pos="0 -0.05274 0.06" material="deck_material"/>
-      <geom name="deck_wall_left" class="nest_wall_ew" pos="0.07388 0 0.06" material="deck_material"/>
-      <geom name="deck_wall_right" class="nest_wall_ew" pos="-0.07388 0 0.06" material="deck_material"/>
     </body>
 
     <!-- Plate reader: success = plate center within 1cm, yaw within 5deg of this nest. -->
     <body name="reader" pos="0.45 -0.30 0">
       <geom name="reader_platform" class="station_platform" material="reader_material"/>
-      <geom name="reader_wall_front" class="nest_wall_ns" pos="0 0.05274 0.06" material="reader_material"/>
-      <geom name="reader_wall_back" class="nest_wall_ns" pos="0 -0.05274 0.06" material="reader_material"/>
-      <geom name="reader_wall_left" class="nest_wall_ew" pos="0.07388 0 0.06" material="reader_material"/>
-      <geom name="reader_wall_right" class="nest_wall_ew" pos="-0.07388 0 0.06" material="reader_material"/>
+      <geom name="reader_wall_front" class="nest_wall_ns" pos="0 0.06274 0.06" material="reader_material"/>
+      <geom name="reader_wall_back" class="nest_wall_ns" pos="0 -0.06274 0.06" material="reader_material"/>
+      <geom name="reader_wall_left" class="nest_wall_ew" pos="0.08388 0 0.06" material="reader_material"/>
+      <geom name="reader_wall_right" class="nest_wall_ew" pos="-0.08388 0 0.06" material="reader_material"/>
       <site name="reader_nest_site" pos="0 0 0.05" size="0.005" rgba="0 1 0 0.5"/>
     </body>
 
@@ -52,10 +57,10 @@
          read as an enclosed chamber. Door/occupancy logic is Part B, not A2. -->
     <body name="incubator" pos="0.15 0.55 0">
       <geom name="incubator_platform" class="station_platform" material="incubator_material"/>
-      <geom name="incubator_wall_front" class="nest_wall_ns" pos="0 0.05274 0.06" material="incubator_material"/>
-      <geom name="incubator_wall_back" class="nest_wall_ns" pos="0 -0.05274 0.06" material="incubator_material"/>
-      <geom name="incubator_wall_left" class="nest_wall_ew" pos="0.07388 0 0.06" material="incubator_material"/>
-      <geom name="incubator_wall_right" class="nest_wall_ew" pos="-0.07388 0 0.06" material="incubator_material"/>
+      <geom name="incubator_wall_front" class="nest_wall_ns" pos="0 0.06274 0.06" material="incubator_material"/>
+      <geom name="incubator_wall_back" class="nest_wall_ns" pos="0 -0.06274 0.06" material="incubator_material"/>
+      <geom name="incubator_wall_left" class="nest_wall_ew" pos="0.08388 0 0.06" material="incubator_material"/>
+      <geom name="incubator_wall_right" class="nest_wall_ew" pos="-0.08388 0 0.06" material="incubator_material"/>
       <geom name="incubator_shell" type="box" size="0.11 0.09 0.09" pos="0 0 0.09"
         material="incubator_shell_material" contype="0" conaffinity="0" group="2"/>
     </body>
@@ -65,10 +70,10 @@
          until Part B's multi-plate protocols. -->
     <body name="hotel" pos="0.15 -0.55 0">
       <geom name="hotel_platform" class="station_platform" material="hotel_material"/>
-      <geom name="hotel_wall_front" class="nest_wall_ns" pos="0 0.05274 0.06" material="hotel_material"/>
-      <geom name="hotel_wall_back" class="nest_wall_ns" pos="0 -0.05274 0.06" material="hotel_material"/>
-      <geom name="hotel_wall_left" class="nest_wall_ew" pos="0.07388 0 0.06" material="hotel_material"/>
-      <geom name="hotel_wall_right" class="nest_wall_ew" pos="-0.07388 0 0.06" material="hotel_material"/>
+      <geom name="hotel_wall_front" class="nest_wall_ns" pos="0 0.06274 0.06" material="hotel_material"/>
+      <geom name="hotel_wall_back" class="nest_wall_ns" pos="0 -0.06274 0.06" material="hotel_material"/>
+      <geom name="hotel_wall_left" class="nest_wall_ew" pos="0.08388 0 0.06" material="hotel_material"/>
+      <geom name="hotel_wall_right" class="nest_wall_ew" pos="-0.08388 0 0.06" material="hotel_material"/>
       <geom name="hotel_shelf_1" type="box" size="0.1 0.08 0.005" pos="0 0 0.15" material="hotel_material"/>
       <geom name="hotel_shelf_2" type="box" size="0.1 0.08 0.005" pos="0 0 0.25" material="hotel_material"/>
     </body>

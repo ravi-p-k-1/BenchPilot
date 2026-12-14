@@ -3,10 +3,32 @@
 _Last updated: 2026-12-13_
 
 ## Current phase
-Part A — Robot learning (December). **A0, A1, and A2 are all done.** Next up: A3 (env
-+ scripted expert + recorder). Note: `PLAN.md`/`HANDOFF_STATUS.md` now live under
-`docs/` and `A1.md`/`A2.md` under `docs/specs/`, matching `PLAN.md` §4's layout (they
-were at repo root through 2026-12-12).
+Part A — Robot learning (December). **A0, A1, A2 are done. A3 is IN PROGRESS, NOT
+CLEARED** — `ik.py`/`env.py`/`expert.py` all built and tested, but the scripted
+expert is only at 52% success (CLAUDE.md requires >=95% before `record.py` is used
+for real data) — see `NOTES.md`'s A3 section for the full debugging story and
+what's understood about the remaining gap. `record.py` has not been built yet,
+deliberately — nothing valid to record until the expert clears the bar. Note:
+`PLAN.md`/`HANDOFF_STATUS.md` now live under `docs/` and `A1.md`/`A2.md`/`A3.md`
+under `docs/specs/`, matching `PLAN.md` §4's layout (they were at repo root through
+2026-12-12).
+
+## A3 in progress, not cleared (2026-12-13)
+- **Built:** `bench_pilot/ik.py` (damped least-squares IK), `bench_pilot/env.py`
+  (Gymnasium `reset`/`step`), `bench_pilot/expert.py` (scripted pick-and-place),
+  `scripts/eval_expert.py` (gate-check). 6 new tests (`test_ik.py`, `test_env.py`)
+  pass, 13/13 total.
+- **Result: 52/100 (52%) on `EXPERT_TRAIN_SEEDS`** — short of the >=95% gate. Found
+  and fixed 4 real bugs along the way (A2's deck nest walls conflicting with
+  randomized-yaw grasps, actuator gravity-sag needing Cartesian correction,
+  continuous correction jitter shaking a marginal grip loose, big one-shot moves
+  needing staging) — full writeup with what was tried/reverted in `NOTES.md`.
+- **Next step is a fresh investigation, not more parameter tuning**: ~40 of the ~48
+  failures are close misses (1.2-2.3cm vs 1cm tolerance, everything else clean);
+  ~8 are genuine drops/large misses that may share a common cause (extreme yaw near
+  +/-15deg, or an awkward IK solution branch) worth investigating individually.
+- Timeline note: A3 was the last item in the original Dec 7-13 window; it's carrying
+  over past that window given this result.
 
 ## A2 done (2026-12-13)
 - **Vendored** `franka_emika_panda` from `google-deepmind/mujoco_menagerie` (sparse
@@ -187,15 +209,19 @@ deferred, not blocking:
   `nproc` → 14, `free -h` → ~9.7Gi total mem, 8Gi swap. Matches exactly.
 
 ## Next step
-**A0, A1, and A2 are all done — draft the A3 spec next** (`docs/specs/A3.md`, doesn't
-exist yet — per `CLAUDE.md`, draft it and get Ravi's OK before building): `env.py`
-(reset/step wrapper), `expert.py` (scripted pick-and-place, must hit >=95% over 100
-seeds before any recording), `record.py` (LeRobotDataset v3.0 writer). Per A2's
-rendering finding, `record.py`'s design needs to account for `RECORD_IMAGES_LOCALLY =
-False` — record state+actions locally, defer image rendering to a replay pass.
-Timeline is tight — only Dec 14 left for A3 per the original Dec 7-13 window (A2
-finished a day late), see `docs/PLAN.md` §5. Quota follow-up (16 vCPUs for A6) is
-deferred to ~Dec 15-17, not blocking A1-A5.
+**Resume A3 with a fresh investigation into the expert's placement precision** —
+not more parameter tuning on the approach already tried (see `NOTES.md`'s A3
+section: discrete staged waypoints + a single tuned mid-phase correction, currently
+52/100; a smoother interpolated-trajectory redesign was tried and measured worse).
+Leads worth checking first: the ~8 outlier seeds (large misses, possibly sharing a
+cause like extreme yaw near the randomization limit) individually; whether the
+touchdown contact/slide event itself (where the plate meets the platform mid-descent)
+can be controlled more directly. Only once the expert clears >=95% should
+`record.py` (LeRobotDataset v3.0 writer) get built — per A2's rendering finding, its
+design needs to account for `RECORD_IMAGES_LOCALLY = False` (record state+actions
+locally, defer image rendering to a replay pass). Timeline is now behind the
+original Dec 7-13 window for A3, see `docs/PLAN.md` §5. Quota follow-up (16 vCPUs
+for A6) is deferred to ~Dec 15-17, not blocking A1-A5.
 
 ## Open questions
 - ~~AWS region~~ → resolved: **us-east-1**.

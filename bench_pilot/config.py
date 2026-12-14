@@ -9,6 +9,21 @@ CAMERAS = ["front"]
 # Fixed held-out evaluation seeds — never trained on.
 EVAL_SEEDS = list(range(10_000, 10_050))
 
+# Training seeds for the scripted expert's >=95%-success gate (A3), distinct from the
+# held-out EVAL_SEEDS above so the gate never trains on (or peeks at) eval data.
+EXPERT_TRAIN_SEEDS = list(range(0, 100))
+
+# Task parameters (PLAN.md section 3, "deck-to-reader transfer").
+MAX_EPISODE_STEPS = 600  # 20s at CONTROL_HZ=30
+DECK_RANDOMIZATION_XY_M = 0.03  # +/-3cm
+DECK_RANDOMIZATION_YAW_DEG = 15  # +/-15deg
+
+# Success criteria.
+SUCCESS_POS_TOL_M = 0.01  # plate center within 1cm of the reader nest site
+SUCCESS_YAW_TOL_DEG = 5
+HOME_POS_TOL_M = 0.05  # arm (hand body) within 5cm of its home-keyframe position
+GRIPPER_OPEN_FRACTION = 0.8  # gripper width, as a fraction of max, counts as "open"
+
 # Rendering backend: A1's benchmark (scripts/bench_render.py, a single box) cleared
 # 60 FPS on glfw/egl/osmesa alike. A2's re-check on the REAL scene (scripts/view_scene.py)
 # found only ~7.6-19 FPS regardless of backend -- WSL2 GPU-passthrough has significant

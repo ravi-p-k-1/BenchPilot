@@ -113,7 +113,105 @@ after only ~2cm of fall), final velocity ~0.0007 m/s, 16 sustained contacts, and
 zoomed-in render confirms it visually -- held level between the fingertip pads, not
 clipped through, not launched.
 
-**Known rough edge, not blocking:** the `wrist` camera (mounted in `panda.xml`'s `hand`
+## A3 — Env, scripted expert, and recorder (IN PROGRESS, not cleared)
+
+**Built:** `bench_pilot/ik.py` (damped least-squares, Jacobian-based), `bench_pilot/env.py`
+(Gymnasium `reset`/`step`, 8-dim state obs, images off by default per
+`RECORD_IMAGES_LOCALLY`), `bench_pilot/expert.py` (scripted pick-and-place),
+`scripts/eval_expert.py` (gate-check script). Unit tests for `ik.py` (converges on
+current pose and on a perturbed target) and `env.py` (obs shapes, seed
+reproducibility, 600-step truncation) all pass.
+
+**Current result: 52/100 (52%) on `EXPERT_TRAIN_SEEDS`.** CLAUDE.md requires >=95%
+before this is used for data -- **NOT CLEARED. `record.py` has not been built yet**,
+deliberately, since there's nothing valid to record until this bar is cleared.
+
+**The debugging path here was long** (this consumed most of a session) and found
+four real, non-obvious bugs, in order:
+
+1. **A2's deck nest walls conflicted with A3's task.** The plate's randomized yaw
+   (+/-15deg) means the gripper must rotate to match it, but the nest walls stay
+   axis-aligned -- a rotated open-gripper footprint doesn't fit the same axis-aligned
+   opening an unrotated approach would, clipping a wall corner and jamming the
+   fingers (confirmed via `data.ncon`/contact geom names: the fingertip pads were
+   contacting the wall AND the plate simultaneously). Fix: removed the deck's walls
+   entirely -- `PLAN.md` section 3 only calls it a "pickup zone", not a nest; only the
+   reader genuinely needs confinement, and the expert always re-orients to yaw=0
+   before approaching the reader, so it never hits this at an angle.
+2. **The stock Panda position actuators have a real steady-state gravity-sag error**
+   (gainprm=kp, no gravity compensation -- intentional, that's Part C's job, not this
+   scripted expert's) -- a joint-space residual of ~0.037 rad that plateaus rather
+   than converging to zero, translating to several cm at the hand. Re-solving IK from
+   the current state every step does NOT fix this on its own: `solve_ik` is a pure
+   kinematic solve, so it converges to the identical joint target regardless of how
+   well the actuator tracks it -- confirmed by tracing the Cartesian error through a
+   descent phase and watching it plateau at a nonzero value instead of shrinking to
+   zero. What actually cancels it is tracking the OBSERVED Cartesian error and
+   nudging the commanded target further each step (integral-style correction),
+   clamped (+/-8cm) so a large transient error during a big transit move can't wind
+   it up into an unreachable target.
+3. **Continuous per-step correction, while necessary for the approach, actively
+   shook a marginal grip loose over hundreds of steps once the plate was grasped.**
+   The grip reliably survived lift/reorient but consistently failed partway through
+   the long lateral transit to the reader -- traced it to the integral correction's
+   continuous small target nudges accumulating into enough jitter to walk the plate
+   out from between the fingers, well after the grasp looked secure. Fix: switch to
+   solving ONCE per phase and holding that joint target rock-steady once the plate
+   is actually grasped, with a single delayed mid-phase correction (not continuous)
+   to still cancel gravity sag.
+4. **Large one-shot commanded jumps (the ~15cm descent to the plate, the ~0.5m
+   lateral transit to the reader) let transient joint-space wobble disturb the grip
+   or brush the plate before the gripper was even in position.** Fix: staged each
+   into several smaller waypoints instead of one big jump.
+
+**Grasp clearance recalibrated empirically.** `GRASP_CLEARANCE_M` (hand-origin-to-
+grasp-point offset) moved from grasp_check.py's analytical estimate of 0.10 to 0.11,
+found by sweeping 0.085-0.11 and checking contact geom names directly: 0.10
+reliably caught the finger's main collision mesh (not just the small fingertip pads)
+on the deck platform floor; 0.11 was the first value with zero platform contacts
+while still touching the plate. The pad-offset geometry computed from hand.xml's
+fingertip_pad_collision_* positions (~0.098-0.108m range) undershot what the actual
+collision mesh needed by about a centimeter -- worth remembering if this gets
+revisited, since the analytical number looked reasonable but wasn't quite right.
+
+**Tried and reverted (both measured, both worse -- recorded so they don't get
+re-attempted blind):**
+- A velocity-based settling trigger for the single mid-phase correction (wait for
+  the hand to actually stop moving, with a multi-step debounce against underdamped
+  oscillation at gains 2000-4500, instead of a guessed fixed step) measured 41/100
+  with more large outliers, vs the fixed-step version's 52/100. Reverted.
+- Replacing the discrete transit waypoints with one continuously-interpolated
+  reference trajectory (small per-step increments, in principle less prone to the
+  big-jump wobble in point 4 above). This genuinely tracked MORE accurately in
+  isolation (~5-7mm vs ~1.4-2.3cm) but scored WORSE overall (best case 0/100) --
+  traced it to where the plate physically touches down mid-descent (a contact/slide
+  event right as weight transfers from gripper to platform) being the dominant error
+  source, not hand-tracking precision, and that didn't improve with a smoother
+  approach path. Also hit and fixed two implementation bugs along the way worth
+  remembering: (a) a diagonal straight-line interpolation (not lateral-then-descend)
+  dips low while still far from the target xy and clips something near the robot's
+  own base -- the two-segment "lateral at height, then descend at target xy" split
+  from point 4 is load-bearing, not just a historical artifact; (b) a one-shot
+  correction inside a per-step-recomputed trajectory must persist into the stored
+  end-state, or the very next step silently recomputes the target fresh from the
+  uncorrected endpoint and discards it.
+
+**What's understood about the remaining gap:** of the ~48 failures at 52%, most
+(~40) are "close misses" -- plate placement within 1.2-2.3cm of the 1cm tolerance,
+with yaw/gripper/home-distance criteria already clean -- and a smaller number
+(~8) are genuine drops/large misses (>3cm, up to ~19cm), likely specific
+configurations (extreme yaw near the +/-15deg limit, or awkward IK solution
+branches) that need their own investigation rather than a global parameter tweak.
+
+**Next step:** this needs a fresh look, not more parameter sweeping on today's
+approach -- candidates worth trying: addressing the touchdown contact/slide event
+directly (e.g. a slower, more controlled final few mm of descent specifically
+engineered around the contact event rather than just slower overall), investigating
+the ~8 outlier seeds individually to see if they share a common cause, or
+reconsidering whether the grasp itself needs to be more secure (less marginal width
+margin) so transport and placement have more error budget to work with.
+
+**Known rough edge, not blocking (A2):** the `wrist` camera (mounted in `panda.xml`'s `hand`
 body) renders but clips through the hand's own geometry at its current offset
 (`pos="0 0 0.05"`), showing a dark semi-transparent silhouette in part of the frame.
 Cosmetic for now since `front` is the required camera and `wrist` is optional; revisit
