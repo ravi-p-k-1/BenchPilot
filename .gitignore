@@ -1,0 +1,18 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# BenchPilot data/outputs (go to S3 / HF / local data/, never git)
+data/
+outputs/
+*.mp4
+checkpoints/
+
+# Secrets
+.env
+*.pem
+
+# OS / editor
+.DS_Store
