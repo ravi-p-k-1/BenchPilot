@@ -1,0 +1,9 @@
+<mujoco model="cameras">
+  <!-- Required fixed camera, framing the whole workspace (robot + all four stations).
+       The wrist camera lives in assets/panda/panda.xml, attached to the hand body. -->
+  <worldbody>
+    <!-- pos/target chosen to frame the arm + all four stations; xyaxes computed via a
+         lookAt (scripts helper, not committed) rather than hand-derived. -->
+    <camera name="front" pos="1.4 -0.9 0.9" xyaxes="0.6163 0.7875 0 -0.3962 0.3100 0.8643" fovy="60"/>
+  </worldbody>
+</mujoco>

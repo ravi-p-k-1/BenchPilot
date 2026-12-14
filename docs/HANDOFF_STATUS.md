@@ -3,10 +3,49 @@
 _Last updated: 2026-12-13_
 
 ## Current phase
-Part A — Robot learning (December). **A0 and A1 are both done.** Next up: A2 (the
-lab scene). Note: `PLAN.md`/`HANDOFF_STATUS.md` now live under `docs/` and
-`A1.md` under `docs/specs/`, matching `PLAN.md` §4's layout (they were at repo root
-through 2026-12-12).
+Part A — Robot learning (December). **A0, A1, and A2 are all done.** Next up: A3 (env
++ scripted expert + recorder). Note: `PLAN.md`/`HANDOFF_STATUS.md` now live under
+`docs/` and `A1.md`/`A2.md` under `docs/specs/`, matching `PLAN.md` §4's layout (they
+were at repo root through 2026-12-12).
+
+## A2 done (2026-12-13)
+- **Vendored** `franka_emika_panda` from `google-deepmind/mujoco_menagerie` (sparse
+  checkout, not the whole repo) into `assets/panda/`. Widened the gripper fingers
+  (`0 0.04` -> `0 0.046` joint range, 80mm -> 92mm total opening) and updated the
+  actuator's gain mapping + `home` keyframe to match. Added a `wrist` camera to the
+  `hand` body.
+- **Built** `assets/labware/plate.xml` (SBS plate, 127.76x85.48x14.4mm, ~50g) and
+  `assets/labware/stations.xml` (deck, reader, incubator, hotel — each a platform with
+  a 4-wall nest sized to the plate + 10mm clearance). `assets/cameras.xml` for the
+  `front` camera. `assets/scene.xml` ties it all together.
+- **Hit and fixed two real bugs**, both logged in detail in `NOTES.md`: (1) a
+  `<compiler meshdir>` inside an `<include>`d file is silently ignored by MuJoCo —
+  fixed by flattening the mesh files to sit beside `panda.xml` instead of in a
+  subfolder; (2) forgetting `mujoco.mj_forward()` after `mj_resetDataKeyframe()` left
+  camera/body world poses at zero, silently rendering a degenerate view instead of
+  erroring.
+- **Validated**: scene loads; plate dropped from z=0.15 settles at z=0.0572 (matches
+  the predicted deck-top + half-plate-thickness almost exactly) with zero jitter;
+  `front` camera frames the robot and all four stations correctly (visually checked).
+  Grasp check (`scripts/grasp_check.py`): first attempt failed (plate free-fell faster
+  than a 1s gripper-close ramp, landed on the floor) — fixed by closing over 0.1s
+  instead; second attempt succeeded, plate held stable at z~0.50 with ~0.0007 m/s
+  final velocity and 16 sustained contacts, confirmed visually with a zoomed render.
+- **Big finding: re-checked rendering FPS on the real scene (A1's caveat) — it dropped
+  hard.** A1's single-box benchmark hit 57-63 FPS; the real scene (Panda's ~67 mesh
+  pieces) only reaches **~7.6 FPS** on egl/glfw alike, and only ~19.4 FPS even with all
+  visual meshes hidden (collision-only). GPU utilization stayed ~10% throughout —
+  confirmed this is WSL2 GPU-passthrough per-draw-call overhead, not a GPU compute
+  limit, and not something fixable quickly. Physics alone (`mj_step`, no rendering)
+  runs at ~78,000 FPS, so this doesn't slow down A3's actual expert-development loop —
+  only image capture. **Decision (per A1's own <30 FPS rule, confirmed with Ravi):**
+  `RECORD_IMAGES_LOCALLY = False` in `config.py`. A3 records state+actions locally at
+  full speed; rendering dataset images becomes a separate replay pass — added as an
+  explicit A3 task.
+- **Known rough edge, not blocking:** `wrist` camera clips through the hand's own
+  geometry at its current offset — cosmetic, since `front` is the required camera.
+- `tests/test_scene.py` (3 tests, pure-physics, no GL context needed — stays
+  headless-safe) + existing `test_config.py` (now 4 tests) all pass. Committed.
 
 ## A1 done (2026-12-13)
 - **Repo skeleton** built per `PLAN.md` §4: `docs/specs/`, `assets/{panda,labware}`,
@@ -148,18 +187,23 @@ deferred, not blocking:
   `nproc` → 14, `free -h` → ~9.7Gi total mem, 8Gi swap. Matches exactly.
 
 ## Next step
-**A0 and A1 are both done — draft the A2 spec next** (`docs/specs/A2.md`, doesn't
-exist yet — per `CLAUDE.md`, draft it and get Ravi's OK before building): the lab
-scene (`assets/scene.xml`) with the widened-gripper Panda, plate, deck, reader,
-incubator, and hotel. Timeline is tight — only Dec 13-14 left for A2+A3 per the
-original Dec 7-13 window, see `docs/PLAN.md` §5. Quota follow-up (16 vCPUs for A6) is
+**A0, A1, and A2 are all done — draft the A3 spec next** (`docs/specs/A3.md`, doesn't
+exist yet — per `CLAUDE.md`, draft it and get Ravi's OK before building): `env.py`
+(reset/step wrapper), `expert.py` (scripted pick-and-place, must hit >=95% over 100
+seeds before any recording), `record.py` (LeRobotDataset v3.0 writer). Per A2's
+rendering finding, `record.py`'s design needs to account for `RECORD_IMAGES_LOCALLY =
+False` — record state+actions locally, defer image rendering to a replay pass.
+Timeline is tight — only Dec 14 left for A3 per the original Dec 7-13 window (A2
+finished a day late), see `docs/PLAN.md` §5. Quota follow-up (16 vCPUs for A6) is
 deferred to ~Dec 15-17, not blocking A1-A5.
 
 ## Open questions
 - ~~AWS region~~ → resolved: **us-east-1**.
-- ~~Rendering backend result in WSL2~~ → resolved in A1: **glfw**, 62.8 FPS (see A1
-  done section above). Caveat: re-check once A2's full scene exists, not just the
-  single-box benchmark scene.
+- ~~Rendering backend result in WSL2~~ → A1's single-box benchmark showed glfw at 62.8
+  FPS, but A2's re-check on the real scene found only ~7.6 FPS (WSL2 GPU-passthrough
+  per-draw-call overhead, not fixable quickly) — see A2 done section above for the full
+  finding. Resolved as: record state+actions locally, render images in a separate
+  replay pass (new A3 task).
 - Contract check status: not cleared yet → repo stays public for now (Ravi's explicit
   call, see above).
 - `docs/PLAN.md`/`CLAUDE.md`/`docs/specs/A1.md`/this file are all still **untracked in

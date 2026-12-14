@@ -13,3 +13,7 @@ def test_image_size_matches_locked_decision():
 def test_render_backend_set_by_a1():
     assert config.RENDER_BACKEND == "glfw"
     assert config.HEADLESS_RENDER_BACKEND == "egl"
+
+
+def test_images_not_recorded_locally_per_a2_fps_recheck():
+    assert config.RECORD_IMAGES_LOCALLY is False
