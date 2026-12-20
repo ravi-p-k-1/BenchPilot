@@ -1,6 +1,6 @@
 # HANDOFF_STATUS — BenchPilot
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-20_
 
 ## Current phase
 Part A — Robot learning (December). **A0, A1, A2, A3 are done** (as of 2026-12-19).
@@ -14,12 +14,12 @@ marginal grasps) still account for the remaining ~5 failures; not re-investigate
 session, just not re-blocking `record.py` since it only records successful episodes.
 A3's deliverable 6 (replay/render pass for images) is still outstanding — explicitly the
 lowest-priority A3 item per `docs/specs/A3.md`, deferred to whenever image capture is
-actually needed. **A4's IAM blocker is resolved, and the launch/terminate pipeline
-is now proven against the real account** — a real `g6.xlarge` Spot instance was
-launched and cleanly terminated end to end, with a confirmed-clean residual-resource
-sweep after (see the A4 section below). `bootstrap.sh`'s internal success (clone,
-venv, CUDA check) is still unverified — next real run should check that directly.
-Note:
+actually needed. **A4's infrastructure is now fully proven end-to-end** (as of
+2026-12-20) — IAM permissions correct, and a real `g6.xlarge` Spot instance was
+launched, `bootstrap.sh` verified via direct SSH (repo clones, `requirements.lock`
+installs with the right torch/torchvision versions, CUDA confirmed visible to torch
+-- `NVIDIA L4`), and cleanly terminated with zero residual resources. **Nothing left
+to de-risk on the infra side — next real step is the actual training run.** Note:
 `PLAN.md`/`HANDOFF_STATUS.md` live under `docs/` and `A1.md`/`A2.md`/`A3.md` under
 `docs/specs/`, matching `PLAN.md` §4's layout.
 
@@ -358,20 +358,42 @@ or `Type: "one-time"` requests, not a sign anything could relaunch. Total cost: 
 `g6.xlarge` Spot instance for ~12-14 minutes, a few cents. Full detail in
 `NOTES.md`.
 
-## Next step
-**The launch/terminate pipeline is proven; `bootstrap.sh`'s internal success is
-still unverified.** Before the real A4 training run: either poll console output
-longer, or (better) launch with an SSH key
-(`cloud/launch_training_instance.sh <key-name>`) for direct log access, to confirm
-the repo clones, the venv installs from `requirements.lock`, and CUDA is actually
-visible inside the instance. Then: record ~100 training episodes locally
-(`bench_pilot/record.py --episodes 100`), upload to S3, train ACT via `lerobot-train`
-on the instance, sync the checkpoint back, build `bench_pilot/evaluate.py` against
-the 50 held-out `EVAL_SEEDS`, then terminate and confirm nothing's left running
-(tell Ravi before/after each real resource change, per his standing instruction).
-Full deliverable list in `docs/specs/A4.md`.
+## A4: bootstrap.sh verified via SSH; infra fully proven (2026-12-20)
+Closed the one open item from the prior test. Needed an EC2 key pair for direct SSH
+(console output never populated last time) -- hit two one-time setup snags along the
+way, neither an IAM-policy bug: (1) EC2 key pairs are region-scoped (unlike IAM),
+first one was created in the wrong region and correctly rejected
+(`InvalidKeyPair.NotFound`) -- recreated in `us-east-1`; (2) the default VPC's
+default security group only allows traffic between instances in the same security
+group, not external SSH -- Ravi added a one-time inbound rule (port 22, source "My
+IP") via the console, which `agentguard-dev` can't do itself (no
+`ec2:AuthorizeSecurityGroupIngress` granted, deliberately).
 
-Below this point is an older "next step" entry, left for history:
+With SSH working: launched (`i-0f58a43abd473f6b9`), ran
+`ssh ubuntu@<ip> 'tail -n 60 /var/log/benchpilot-bootstrap.log'` directly, confirmed
+the repo cloned, `requirements.lock` installed with the exact pinned
+`torch==2.11.0`/`torchvision==0.26.0`, and the CUDA check passed:
+**`CUDA OK: NVIDIA L4`**. `"[bootstrap] done"` marker present. Terminated
+immediately after -- independently re-verified `terminated` state and zero residual
+EBS volumes. Full detail in `NOTES.md`.
+
+**A4's infrastructure is now fully proven end-to-end.** IAM, launch, bootstrap
+(including the actual GPU being visible to torch), and terminate have all been
+tested against the real account with nothing left behind. No more infra unknowns
+before the real training run.
+
+## Next step
+**Move on to the actual A4 training run.** Record ~100 real training episodes
+locally (`bench_pilot/record.py --episodes 100` -- no GPU needed, physics-only),
+upload the dataset to the S3 bucket, launch the instance (with the SSH key for
+visibility), train ACT via `lerobot-train` pointed at that dataset, sync the
+resulting checkpoint back down, build `bench_pilot/evaluate.py` to run it against
+the 50 held-out `EVAL_SEEDS` and report a real success rate + save eval videos,
+then terminate and confirm nothing's left running (tell Ravi before/after each real
+resource change, per his standing instruction). Full deliverable list in
+`docs/specs/A4.md`.
+
+Below this point are older "next step" entries, left for history:
 
 **A3 is fully closed — A4 (training pipeline on EC2) is the next real deliverable.**
 `record.py` works and only ever records successful episodes, so the expert's

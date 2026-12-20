@@ -624,6 +624,40 @@ retry/persistence logic is attached. Not billable, nothing to clean up.
 **Total cost**: one `g6.xlarge` Spot instance (~$0.80/hr list rate) for ~12-14
 minutes end to end -- a few cents.
 
+## A4 — bootstrap.sh verified via SSH; open item closed (2026-12-20)
+
+Closed the one open item from the test above: whether `bootstrap.sh` actually works
+inside the instance, not just whether the instance launches/terminates cleanly.
+
+Needed an EC2 key pair for direct SSH access (console output alone never populated
+in the earlier test). Two real snags creating one, both one-time/setup issues, not
+IAM-policy bugs:
+- **Key pairs are region-scoped**, unlike IAM users/roles. First key was created in
+  the wrong region (not `us-east-1`) and `RunInstances` correctly rejected it
+  (`InvalidKeyPair.NotFound`) -- recreated it with the console's region selector
+  explicitly set to `us-east-1` first.
+- **The default VPC's default security group does not allow external SSH** --
+  it only allows traffic between instances already in the same security group
+  (a self-referencing rule, no `0.0.0.0/0`/specific-IP ingress). Not something
+  `agentguard-dev` can fix itself (no `ec2:AuthorizeSecurityGroupIngress` granted,
+  deliberately) -- Ravi added an inbound rule (SSH, port 22, source "My IP") via the
+  console, a one-time fix that also covers future launches using this same default
+  security group.
+
+With SSH working, launched again (`i-0f58a43abd473f6b9`) and ran
+`ssh ubuntu@<ip> 'tail -n 60 /var/log/benchpilot-bootstrap.log'` directly -- full
+confirmation: the repo cloned, `uv pip install -r requirements.lock` completed with
+`torch==2.11.0`/`torchvision==0.26.0` (matching the pinned versions exactly, not
+whatever the DLAMI's bundled conda env happened to have), and the CUDA check passed:
+`CUDA OK: NVIDIA L4`. `"[bootstrap] done"` marker present. Terminated immediately
+after confirming -- independently re-verified `terminated` state and zero residual
+EBS volumes, same as the prior test.
+
+**A4's infrastructure is now fully proven**: IAM permissions correct, launch/
+bootstrap/terminate all verified working end-to-end against the real account, GPU
+confirmed visible to torch. Nothing left to de-risk on the plumbing side before the
+real training run.
+
 ## Known rough edges
 
 **Known rough edge, not blocking (A2):** the `wrist` camera (mounted in `panda.xml`'s `hand`
