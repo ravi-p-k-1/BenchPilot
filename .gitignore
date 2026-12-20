@@ -19,5 +19,8 @@ checkpoints/
 # console steps to apply these by hand.
 cloud/iam/
 
+# Runtime state from cloud/launch_training_instance.sh, not configuration.
+cloud/.last_instance
+
 # OS / editor
 .DS_Store

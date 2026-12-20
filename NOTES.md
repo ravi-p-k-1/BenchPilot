@@ -520,6 +520,44 @@ it down:
   by design, so this can't be self-applied even if it wanted to). Step-by-step
   instructions in `cloud/iam/README.md`.
 
+## A4 — cloud/ scripts written, IAM applied and verified, NOT launched yet (2026-12-19)
+
+Ravi applied `cloud/iam/README.md`'s steps (one fix along the way: the policy used
+`ec2:RequestTag/Project`, which doesn't exist -- AWS's console validator caught it.
+The correct key for a tag applied AT CREATION TIME is the global `aws:RequestTag/
+<key>`, not a service-specific one; `ec2:ResourceTag/<key>` IS valid and is for
+checking tags on an EXISTING resource, which is why `TerminateInstances`'s condition
+was already correct and didn't need changing). Verified clean: `aws sts
+get-caller-identity`, `aws ec2 describe-instances` (empty list, not
+`UnauthorizedOperation`), `aws s3 ls` on the bucket (empty, not `AccessDenied`).
+
+Wrote the three scripts from `docs/specs/A4.md`'s deliverable list:
+- `cloud/bootstrap.sh` -- EC2 user-data, runs automatically as root on first boot:
+  clones the repo, installs `uv` + a Python 3.12 venv from `requirements.lock`,
+  asserts `torch.cuda.is_available()` (fails loudly, non-zero exit, if the GPU isn't
+  visible). Logs to `/var/log/benchpilot-bootstrap.log` so progress is readable via
+  SSH or the EC2 console's "Get system log" even without a key pair.
+- `cloud/launch_training_instance.sh` -- launches one Spot `g6.xlarge`, AMI
+  `ami-0ac9f3bdd8b661bad` (Deep Learning OSS Nvidia Driver AMI, GPU, PyTorch 2.11,
+  **Ubuntu 24.04** -- picked to match our own dev environment; looked up via a
+  read-only `aws ec2 describe-images` call, not hardcoded from memory). Tags the
+  instance `Project=BenchPilot` (required -- the IAM policy denies `RunInstances`
+  without it), attaches `benchpilot-training-instance-role` via instance profile,
+  passes `bootstrap.sh` as user-data, saves the instance ID to `cloud/.last_instance`
+  (gitignored -- runtime state, not config) for the teardown script to pick up.
+  Assumes a default VPC exists in us-east-1 (true unless deliberately removed) and
+  doesn't touch security groups -- SSH access, if wanted, is a one-time manual
+  console step (add an inbound rule), not handled here, since that would've needed
+  IAM permissions beyond what was granted.
+- `cloud/terminate_training_instance.sh` -- reads `cloud/.last_instance`, terminates,
+  and waits (`aws ec2 wait instance-terminated`) for AWS to actually confirm the
+  state, not just that the API call was accepted.
+
+All three are `chmod +x` and pass `bash -n` (syntax-only check). **Deliberately not
+executed** -- Ravi asked to hold off launching anything real until he says so, and
+separately asked to always be told explicitly before any AWS resource gets
+created/deleted going forward (noted in memory, not just this session).
+
 ## Known rough edges
 
 **Known rough edge, not blocking (A2):** the `wrist` camera (mounted in `panda.xml`'s `hand`

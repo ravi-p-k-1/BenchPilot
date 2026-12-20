@@ -14,7 +14,8 @@ marginal grasps) still account for the remaining ~5 failures; not re-investigate
 session, just not re-blocking `record.py` since it only records successful episodes.
 A3's deliverable 6 (replay/render pass for images) is still outstanding — explicitly the
 lowest-priority A3 item per `docs/specs/A3.md`, deferred to whenever image capture is
-actually needed. **Next real deliverable is A4** (training pipeline on EC2). Note:
+actually needed. **A4's IAM blocker is resolved and the cloud/ scripts are written
+but not yet launched** — see the A4 section below. Note:
 `PLAN.md`/`HANDOFF_STATUS.md` live under `docs/` and `A1.md`/`A2.md`/`A3.md` under
 `docs/specs/`, matching `PLAN.md` §4's layout.
 
@@ -307,19 +308,32 @@ to apply by hand. **Waiting on Ravi** to apply these in the AWS console (~5 min,
 steps in `cloud/iam/README.md`) before `cloud/launch_training_instance.sh` /
 `terminate_training_instance.sh` get built and tested against the real account.
 
+## A4: IAM applied and verified; cloud/ scripts written, NOT launched (2026-12-19)
+Ravi applied `cloud/iam/README.md`'s steps (fixed one invalid condition key along
+the way -- `ec2:RequestTag/Project` doesn't exist, needed the global
+`aws:RequestTag/Project` instead; `ec2:ResourceTag/Project` was already correct).
+Verified clean: `describe-instances` returns an empty list, `s3 ls` on the bucket
+returns empty, neither errors. Wrote `cloud/bootstrap.sh` (EC2 user-data: clones
+repo, installs a Python 3.12 venv from `requirements.lock`, asserts CUDA is
+visible), `cloud/launch_training_instance.sh` (one Spot `g6.xlarge`, a real AMI ID
+looked up via `describe-images` -- Deep Learning AMI, PyTorch 2.11, Ubuntu 24.04),
+and `cloud/terminate_training_instance.sh` (waits for confirmed `terminated` state,
+not just API acceptance). All three `chmod +x`, pass `bash -n`. **Deliberately not
+run yet** -- Ravi wants to hold off launching anything real, and has asked to be
+told explicitly before any AWS resource is created/deleted going forward (saved to
+memory, not just this session). Full detail in `NOTES.md`.
+
 ## Next step
-**Blocked on Ravi applying `cloud/iam/README.md`'s steps in the AWS console.** Once
-`aws ec2 describe-instances` and `aws s3 ls` (bucket name in `cloud/iam/README.md`,
-kept out of this file on purpose) both stop erroring, resume A4: build
-`cloud/launch_training_instance.sh` /
-`terminate_training_instance.sh` / `bootstrap.sh`, record ~100 training episodes
-locally (`bench_pilot/record.py --episodes 100`), upload to S3, train ACT via
-`lerobot-train` on the EC2 instance, sync the checkpoint back, build
-`bench_pilot/evaluate.py` against the 50 held-out `EVAL_SEEDS`, then terminate the
-instance and confirm nothing's left running. Full deliverable list in
+**Ready to launch and test the real pipeline, pending Ravi's go-ahead.** When he's
+ready: run `cloud/launch_training_instance.sh` (tell him first, per his standing
+instruction), record ~100 training episodes locally
+(`bench_pilot/record.py --episodes 100`), upload to S3, train ACT via `lerobot-train`
+on the instance, sync the checkpoint back, build `bench_pilot/evaluate.py` against
+the 50 held-out `EVAL_SEEDS`, then run `cloud/terminate_training_instance.sh` and
+confirm nothing's left running (tell him that too). Full deliverable list in
 `docs/specs/A4.md`.
 
-Below this point is the PRE-A4 "next step" entry, left for history:
+Below this point is an older "next step" entry, left for history:
 
 **A3 is fully closed — A4 (training pipeline on EC2) is the next real deliverable.**
 `record.py` works and only ever records successful episodes, so the expert's
