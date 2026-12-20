@@ -1,0 +1,530 @@
+# NOTES — BenchPilot
+
+Running log of decisions, bugs, and fixes. Feeds the README and interview talking points.
+
+## A1 — Environment setup + rendering benchmark
+
+**Env:** `uv` venv, Python 3.12.3. `lerobot[training]==0.6.1` (pulls torch 2.11.0,
+torchvision 0.26.0), `mujoco` 4.1.0, `gymnasium`, `opencv-python-headless`, `pytest`.
+Frozen to `requirements.lock`.
+
+**Known issue — torch sees no CUDA locally.** `torch==2.11.0` resolved to a `cu130`
+(CUDA 13.0) build, but the Windows NVIDIA driver (566.07) only supports up to CUDA
+12.7, so `torch.cuda.is_available()` is `False` even though `nvidia-smi` sees the GPU
+fine. Not a blocker: MuJoCo's EGL rendering talks to the driver directly, independent
+of torch's CUDA build, and A4 training runs on EC2 (laptop GPU was only ever meant for
+inference/rendering per `CLAUDE.md`). **Will need fixing before running a trained
+policy locally** (e.g. eval demo videos) — fix is to reinstall torch pinned to a
+cu121/cu124/cu126 wheel instead of the default cu130 one.
+
+**Rendering benchmark** (`scripts/bench_render.py`, 300 frames, 240x320, minimal
+box-on-plane scene; needed `sudo apt install libosmesa6-dev libglfw3` first — WSL2
+ships EGL but not OSMesa/GLFW's system libs):
+
+| backend | FPS  | result |
+|---|---|---|
+| egl    | 57.2 | ok |
+| glfw   | 62.8 | ok |
+| osmesa | 59.2 | ok |
+
+**Decision (per A1's rule: >=60 FPS -> record on laptop):** `glfw` clears the bar at
+62.8 FPS -> `RENDER_BACKEND = "glfw"` in `config.py`, dataset recording happens on the
+laptop, `wrist` camera is a live option for A2 (not ruled out by a <60 FPS result).
+`egl` is kept as `HEADLESS_RENDER_BACKEND` for pytest/CI, since `glfw` needs a display
+(WSLg provides one interactively via `DISPLAY=:0`, but CI/headless runs shouldn't
+depend on that) and EGL doesn't.
+
+**Caveat to revisit in A2:** this benchmark used a single box, not the real scene
+(robot arm + multiple stations + plate). Actual FPS with the full scene will be lower
+— re-check once A2's scene is built in case the margin above 60 FPS wasn't enough.
+
+## A2 — The lab scene
+
+**Panda vendoring.** Sparse-cloned `franka_emika_panda` from
+`google-deepmind/mujoco_menagerie` (not the whole multi-robot repo) into
+`assets/panda/`. Only took `panda.xml` + its meshes + `LICENSE` — skipped the MJX
+variants, standalone `hand.xml`/`panda_nohand.xml`, and the 2.2MB preview PNG, none of
+which we use. ~33MB of meshes, acceptable to vendor per `PLAN.md` section 4 (not a
+dataset/checkpoint, so not gitignored).
+
+**Gripper widened**: finger joint range `0 0.04` -> `0 0.046` (80mm -> 92mm total
+opening, clears the >=90mm target). Also updated actuator8's `gainprm` to
+`0.046*100/255=0.01803921569` (was tuned for the old 0.04 range) and the `home`
+keyframe's finger qpos, so the existing 0-255 ctrl scale still maps correctly across
+the new full range.
+
+**MuJoCo include quirk (cost ~20min to track down):** a `<compiler meshdir="...">`
+declared *inside* a file that gets `<include>`d from elsewhere is silently ignored --
+MuJoCo resolves that included file's mesh `file="..."` paths directly relative to the
+included file's own directory, with no meshdir applied at all. Confirmed via a minimal
+repro before touching the real files. Fix: flattened `assets/panda/assets/*.{stl,obj}`
+up into `assets/panda/` directly (beside `panda.xml`) instead of fighting it, and
+dropped the now-misleading `meshdir` attribute. Also hit a silent-wrong-camera bug from
+forgetting `mujoco.mj_forward()` after `mj_resetDataKeyframe()` -- without it,
+`cam_xpos`/`cam_xmat` (and all body world poses) stay at zero-initialized defaults, so
+rendering silently uses a degenerate camera pose instead of erroring.
+
+**Scene layout**: robot at the origin; four stations (deck, reader, incubator, hotel)
+as static platforms with a 4-wall nest sized to the plate's footprint + 10mm clearance,
+positioned in an arc within the Panda's ~0.855m reach. Incubator gets a translucent
+visual-only shell (no collision) to read as an enclosure; hotel gets two blank shelves
+stacked above its nest for the "rack" look. None of this is mechanized (doors,
+occupancy) -- that's Part B.
+
+**Validation** (`scripts/view_scene.py`): scene loads; plate dropped from z=0.15 settles
+at z=0.0572 (matches the predicted deck-top 0.05 + plate-half-thickness 0.0072 almost
+exactly) with 0.0 residual velocity -- no jitter, settles cleanly. `front` camera frames
+the robot and all four stations correctly (verified visually).
+
+**Rendering FPS re-check on the real scene -- big finding.** A1's single-box benchmark
+hit 57-63 FPS on all three backends. On the real scene (robot + stations + plate): only
+**~7.6 FPS** on both `egl` and `glfw` (nearly identical between backends -- a strong
+signal the bottleneck isn't GPU compute). Confirmed via a quick experiment: hiding all
+visual meshes and rendering collision-geoms-only still only reached **~19.4 FPS**, and
+`nvidia-smi` showed just ~10% GPU utilization throughout. Root cause: WSL2's GPU
+passthrough has real per-draw-call overhead, and the vendored Panda is ~67 separate
+mesh pieces per frame vs A1's single box -- this is a draw-call-count problem, not a
+raw rendering-power problem, so no quick fix (merging/simplifying meshes would help but
+is real engineering effort, not attempted given the Dec 13-14 timeline).
+
+Isolated physics from rendering to make sure the expert/eval loop itself isn't
+affected: `mj_step` alone runs at **~78,000 FPS** -- stepping the simulation is not the
+bottleneck at all, only image capture is.
+
+**Decision (per A1's original rule, <30 FPS tier):** `RECORD_IMAGES_LOCALLY = False` in
+`config.py`. A3's recorder records state+actions locally at full speed; rendering
+dataset images becomes a separate replay pass (on EC2, or locally at ~7-19 FPS if that
+proves acceptable for the dataset size we need) -- **added as an A3 task**, exactly as
+A1's spec anticipated for this tier. Does not block A3's actual expert-development work
+since the expert loop itself is physics-only, not render-bound.
+
+**Grasp check** (`scripts/grasp_check.py`): placed the plate at the home-pose gripper's
+grasp point (~0.1m along the hand's approach axis from the hand origin, oriented so
+the plate's 85.48mm short axis -- not the 127.76mm long axis -- aligns with the
+fingers' opening direction, since 92mm max opening can't span the long axis), then
+closed the gripper. **First attempt failed**: a 1s closing ramp was slower than the
+plate's free fall (nothing supports it mid-air without A3's descend-then-close IK, and
+it reaches the floor in ~0.33s), so the fingers closed on empty air after the plate had
+already dropped clear -- ended up flat on the floor, 0.52m below where it started.
+Fixed by closing over 0.1s instead (real gripper closing speed is fast regardless; the
+needed travel is tiny, ~3.3mm per finger from fully-open to touching the plate).
+**Second attempt succeeded**: plate held at z~0.50 (vs. its ~0.52 start, so caught
+after only ~2cm of fall), final velocity ~0.0007 m/s, 16 sustained contacts, and a
+zoomed-in render confirms it visually -- held level between the fingertip pads, not
+clipped through, not launched.
+
+## A3 — Env, scripted expert, and recorder (IN PROGRESS, not cleared)
+
+**Built:** `bench_pilot/ik.py` (damped least-squares, Jacobian-based), `bench_pilot/env.py`
+(Gymnasium `reset`/`step`, 8-dim state obs, images off by default per
+`RECORD_IMAGES_LOCALLY`), `bench_pilot/expert.py` (scripted pick-and-place),
+`scripts/eval_expert.py` (gate-check script). Unit tests for `ik.py` (converges on
+current pose and on a perturbed target) and `env.py` (obs shapes, seed
+reproducibility, 600-step truncation) all pass.
+
+**Current result: 52/100 (52%) on `EXPERT_TRAIN_SEEDS`.** CLAUDE.md requires >=95%
+before this is used for data -- **NOT CLEARED. `record.py` has not been built yet**,
+deliberately, since there's nothing valid to record until this bar is cleared.
+
+**The debugging path here was long** (this consumed most of a session) and found
+four real, non-obvious bugs, in order:
+
+1. **A2's deck nest walls conflicted with A3's task.** The plate's randomized yaw
+   (+/-15deg) means the gripper must rotate to match it, but the nest walls stay
+   axis-aligned -- a rotated open-gripper footprint doesn't fit the same axis-aligned
+   opening an unrotated approach would, clipping a wall corner and jamming the
+   fingers (confirmed via `data.ncon`/contact geom names: the fingertip pads were
+   contacting the wall AND the plate simultaneously). Fix: removed the deck's walls
+   entirely -- `PLAN.md` section 3 only calls it a "pickup zone", not a nest; only the
+   reader genuinely needs confinement, and the expert always re-orients to yaw=0
+   before approaching the reader, so it never hits this at an angle.
+2. **The stock Panda position actuators have a real steady-state gravity-sag error**
+   (gainprm=kp, no gravity compensation -- intentional, that's Part C's job, not this
+   scripted expert's) -- a joint-space residual of ~0.037 rad that plateaus rather
+   than converging to zero, translating to several cm at the hand. Re-solving IK from
+   the current state every step does NOT fix this on its own: `solve_ik` is a pure
+   kinematic solve, so it converges to the identical joint target regardless of how
+   well the actuator tracks it -- confirmed by tracing the Cartesian error through a
+   descent phase and watching it plateau at a nonzero value instead of shrinking to
+   zero. What actually cancels it is tracking the OBSERVED Cartesian error and
+   nudging the commanded target further each step (integral-style correction),
+   clamped (+/-8cm) so a large transient error during a big transit move can't wind
+   it up into an unreachable target.
+3. **Continuous per-step correction, while necessary for the approach, actively
+   shook a marginal grip loose over hundreds of steps once the plate was grasped.**
+   The grip reliably survived lift/reorient but consistently failed partway through
+   the long lateral transit to the reader -- traced it to the integral correction's
+   continuous small target nudges accumulating into enough jitter to walk the plate
+   out from between the fingers, well after the grasp looked secure. Fix: switch to
+   solving ONCE per phase and holding that joint target rock-steady once the plate
+   is actually grasped, with a single delayed mid-phase correction (not continuous)
+   to still cancel gravity sag.
+4. **Large one-shot commanded jumps (the ~15cm descent to the plate, the ~0.5m
+   lateral transit to the reader) let transient joint-space wobble disturb the grip
+   or brush the plate before the gripper was even in position.** Fix: staged each
+   into several smaller waypoints instead of one big jump.
+
+**Grasp clearance recalibrated empirically.** `GRASP_CLEARANCE_M` (hand-origin-to-
+grasp-point offset) moved from grasp_check.py's analytical estimate of 0.10 to 0.11,
+found by sweeping 0.085-0.11 and checking contact geom names directly: 0.10
+reliably caught the finger's main collision mesh (not just the small fingertip pads)
+on the deck platform floor; 0.11 was the first value with zero platform contacts
+while still touching the plate. The pad-offset geometry computed from hand.xml's
+fingertip_pad_collision_* positions (~0.098-0.108m range) undershot what the actual
+collision mesh needed by about a centimeter -- worth remembering if this gets
+revisited, since the analytical number looked reasonable but wasn't quite right.
+
+**Tried and reverted (both measured, both worse -- recorded so they don't get
+re-attempted blind):**
+- A velocity-based settling trigger for the single mid-phase correction (wait for
+  the hand to actually stop moving, with a multi-step debounce against underdamped
+  oscillation at gains 2000-4500, instead of a guessed fixed step) measured 41/100
+  with more large outliers, vs the fixed-step version's 52/100. Reverted.
+- Replacing the discrete transit waypoints with one continuously-interpolated
+  reference trajectory (small per-step increments, in principle less prone to the
+  big-jump wobble in point 4 above). This genuinely tracked MORE accurately in
+  isolation (~5-7mm vs ~1.4-2.3cm) but scored WORSE overall (best case 0/100) --
+  traced it to where the plate physically touches down mid-descent (a contact/slide
+  event right as weight transfers from gripper to platform) being the dominant error
+  source, not hand-tracking precision, and that didn't improve with a smoother
+  approach path. Also hit and fixed two implementation bugs along the way worth
+  remembering: (a) a diagonal straight-line interpolation (not lateral-then-descend)
+  dips low while still far from the target xy and clips something near the robot's
+  own base -- the two-segment "lateral at height, then descend at target xy" split
+  from point 4 is load-bearing, not just a historical artifact; (b) a one-shot
+  correction inside a per-step-recomputed trajectory must persist into the stored
+  end-state, or the very next step silently recomputes the target fresh from the
+  uncorrected endpoint and discards it.
+
+**What's understood about the remaining gap:** of the ~48 failures at 52%, most
+(~40) are "close misses" -- plate placement within 1.2-2.3cm of the 1cm tolerance,
+with yaw/gripper/home-distance criteria already clean -- and a smaller number
+(~8) are genuine drops/large misses (>3cm, up to ~19cm), likely specific
+configurations (extreme yaw near the +/-15deg limit, or awkward IK solution
+branches) that need their own investigation rather than a global parameter tweak.
+
+**Next step:** this needs a fresh look, not more parameter sweeping on today's
+approach -- candidates worth trying: addressing the touchdown contact/slide event
+directly (e.g. a slower, more controlled final few mm of descent specifically
+engineered around the contact event rather than just slower overall), investigating
+the ~8 outlier seeds individually to see if they share a common cause, or
+reconsidering whether the grasp itself needs to be more secure (less marginal width
+margin) so transport and placement have more error budget to work with.
+
+## A3 follow-up: online research + a gravity-compensation attempt (2026-12-14)
+
+Searched for how others handle this before touching code further:
+- Confirmed the diagnosis against MuJoCo's own source (a maintainer discussion on
+  `qfrc_actuator` for position actuators): `force = kp*(ctrl - q)` with gear=1, a
+  plain PD servo, zero gravity feedforward -- the steady-state sag is exactly what
+  that equation predicts, not a bug in this file.
+- MimicGen (NVIDIA's synthetic demo generation system) validated the overall
+  approach direction here (object-centric replanning, interpolate-to-subtask-start,
+  re-observe before the next subtask) but notably also checks subtask success
+  before proceeding, which this file doesn't do -- worth adding.
+- Found a specific, different mechanism worth trying later: "Reactive Correction of
+  Object Placement Errors" (arXiv 2302.07795) -- detect a misplaced object after
+  initial placement and correct it with a secondary push, rather than trying to
+  make one placement attempt perfect. Not attempted today (would need conditional
+  phase logic -- skip entirely when already within tolerance -- that the current
+  linear PHASES list doesn't support without a bigger refactor); flagged as the
+  most promising untried lead.
+- Multiple sources confirmed "slow down specifically as the surface enters final
+  range" is standard practice for exactly this kind of placement precision problem.
+  Tried a properly-isolated version (added a `descend_reader_10` sub-phase so only
+  the last ~1.5cm of descent got extra dedicated time, instead of slowing the whole
+  second half as tried previously) -- measured WORSE (11/100) than the 52/100
+  baseline, apparently from interacting badly with the existing fixed-step
+  mid-phase correction (more sub-phases means more correction trigger points at
+  different relative timings). Reverted.
+
+**Tried implementing actual gravity compensation** (the "textbook" fix the MuJoCo
+discussion confirms, normally Part C's territory per `CLAUDE.md`, but Ravi gave an
+explicit one-off OK given the time pressure): feedforward `ctrl = target +
+qfrc_bias/kp` using MuJoCo's own gravity+Coriolis estimate, added inside
+`env.py`'s `step()` (action's meaning -- an absolute joint position target --
+stays the same; this only changes how faithfully the actuator tracks it, same as
+a real robot's firmware-level gravity comp). **In isolation this worked exactly as
+expected**: a held joint target's tracking error, which previously plateaued at
+~0.037 rad, now converges to ~0.000000. **But the full expert pipeline got WORSE
+overall (3-11/100 across a few re-tuning attempts, vs the existing 52/100)** --
+re-swept `GRASP_CLEARANCE_M` (which had been empirically tuned to 0.11 specifically
+to account for the old sag) down to 0.10/0.105, and separately tried disabling the
+now-likely-redundant mid-phase correction, neither recovered the old success rate.
+**Reverted entirely** -- `env.py` and `expert.py` are back to the exact 52/100
+configuration. Root cause of the regression isn't nailed down: likely the sag
+being gone changes transient (not just steady-state) dynamics during the
+descent/touchdown events in ways that interact with the already-fragile
+grasp/contact physics, not just a simple "now overcorrecting" problem (disabling
+the correction didn't fix it either). **Gravity compensation is probably still the
+architecturally correct direction long-term** (it's what a real robot's firmware
+does, and it did measurably fix the thing it was meant to fix) **but needs the
+whole pipeline (grasp clearance, waypoint timing, possibly the correction logic
+entirely) re-tuned around it as a unit, not a drop-in swap into the existing
+52%-tuned pipeline** -- worth a dedicated session, not a quick addition to this one.
+
+## A3: reactive push-correction implemented -- 52% -> 80% (2026-12-14)
+
+Implemented the push-correction lead from the research above (Ravi gave explicit
+blanket permission to go past the normal Part C boundary for the rest of this work,
+given the time pressure -- noted here, not silently assumed). **Result: 80/100**, up
+from 52/100. Three real bugs found and fixed along the way, each one genuinely
+non-obvious:
+
+1. **Wrong height reference (same mistake as the very first grasp height bug in
+   A2's NOTES).** `GRASP_CLEARANCE_M` is an offset ABOVE the platform, not an
+   absolute world z -- used it as an absolute z for the push height, putting the
+   hand ~5cm too low (near/below the platform), so the arm never even reached the
+   plate. Fixed by adding `self._reader_pos[2] +` like `at_reader_height()` already
+   does. Worth remembering: this exact class of bug (forgetting the base-height
+   term) has now happened twice.
+2. **Driving the gripper fully closed (width target 0) with nothing between the
+   fingers makes the finger MESHES collide with EACH OTHER** (confirmed via
+   `ncon`: ~80 contact pairs between left_finger and right_finger geoms), since the
+   stock model has no real mechanical stop preventing that -- normal grasping never
+   hit this because the object always stopped full closure first. The fingers got
+   permanently stuck a hair past their joint limit and never responded to an "open"
+   command again for the rest of the episode. Tried avoiding it with a small
+   positive width target instead of 0 (0.0: 81/100; 0.02: 79; 0.04/0.06: 77; 0.08:
+   76 -- monotonically worse, tighter contact pushes more reliably) before finding
+   the actual fix: added `<exclude body1="left_finger" body2="right_finger"/>` to
+   `panda.xml`'s `<contact>` block, the same pattern the model already uses for
+   hand<->finger pairs. Confirmed `scripts/grasp_check.py` still passes -- this
+   only affects finger-on-finger contact, not finger-on-object grasping.
+3. **The push's clearance distance (how far behind the plate the pusher starts) is
+   based on the plate's worst-case diagonal (~7.7cm)**, which occasionally placed
+   the start point into the reader nest's CORNER (where two walls meet -- the
+   reader keeps its nest, unlike the deck, which had its walls removed in an
+   earlier A3 bugfix). Confirmed via `ncon`: the pusher got wedged against both
+   `reader_wall_back` and `reader_wall_right` simultaneously. Tried computing the
+   clearance per-direction against the plate's actual (known-aligned-by-now)
+   rectangle instead of the diagonal -- measured WORSE overall (76/100) and didn't
+   even fix the targeted case, so reverted; swept the contact gap distance instead
+   (0.01/0.015: 80; 0.02: 79; 0.025: 78) -- no improvement there either. **Not
+   fixed** -- flagged as a follow-up requiring genuine corner-aware path planning
+   (e.g. detecting a push direction that points near a corner and routing an
+   L-shaped path around it instead of a straight line), not a parameter tweak.
+
+**Design, for reference:** after `retract` (hand lifted clear -- doing this check
+before the hand clears the area was an actual bug tried first: a 0/100 regression,
+since even a "no-op" push then left a closing gripper sitting right on the
+just-released plate), read the plate's real resting position. If the miss is below
+~0.7cm (not worth risking disturbing an already-good placement) or above 4cm
+(likely a different failure mode -- a drop/bad grasp -- that a rigid push isn't the
+right tool for), do nothing (a true no-op: hold the current hand position through
+all four push phases). Otherwise: position a near-closed gripper behind the plate
+(opposite the error direction, cleared by the plate's diagonal + gap), descend to
+table height, slide across by the error distance plus a small overshoot, lift away,
+then proceed to `return_home` as before.
+
+**Current failure breakdown (20/100):** 13 near-misses (1.2-2.3cm -- mostly the
+corner-wedging case above, where the push partially engages but the hand stalls
+partway, sometimes ~11cm short of its own kinematic target despite that target
+solving fine via `solve_ik` in isolation -- root cause of the stall itself still
+not nailed down, separate from the corner-wedging diagnosis) and 7 large misses
+(7.6-19cm, confirmed PRE-EXISTING: error was already above the 4cm skip threshold
+before the push phase even began, so these are untouched by push -- genuine
+drop/bad-grasp failures from earlier in the episode, a different problem needing
+its own investigation).
+
+## A3: investigated the 7 large-miss (drop) failures (2026-12-14, same session)
+
+Traced all 7 of the "large miss, confirmed pre-existing" failures from above and
+found something cleanly reproducible: **all 7 lose the grip at the exact same
+phase AND the exact same step count** (`descend_reader_30`, step 345 overall,
+identical regardless of seed). Not a coincidence -- the fixed phase-budget
+schedule means every episode hits this phase at an identical step count, so a
+systematic (not random) cause was likely.
+
+**First hypothesis (wrong, but worth recording why):** suspected the single
+mid-phase correction in `_held_target` (fires at a fixed `phase_step==18`
+regardless of how far the phase has actually converged) -- `descend_reader_30`
+still had ~4cm left to travel at that point (a bigger remaining descent than most
+phases have left by step 18), so correcting from a still-converging state seemed
+like a plausible jolt. Added a guard (`_held_target` now skips the correction
+unless the residual error is already under 2.5cm) as a real improvement
+regardless (more robust in principle -- never corrects mid-transit) and reran the
+exact same trace: **identical behavior, bit-for-bit, down to 5 decimal places**.
+The correction was never the cause. Kept the guard anyway (strictly safer, costs
+nothing) but this ruled out the hypothesis cleanly rather than leaving it
+ambiguous.
+
+**Actual mechanism (established by close tracing, not fully fixed):** hand
+position shows ordinary underdamped ringing (a few mm reversal) as the arm
+settles into `descend_reader_30`'s held target after a long continuous descent
+since `lift` -- a normal PD-actuator dynamic, nothing wrong with it in isolation.
+For most seeds this ringing is well within the grip's margin. For these specific
+7, the grip is apparently already more marginal (likely from slightly
+off-center contact at the original `close_gripper` -- not confirmed), and the
+ringing is just enough to dislodge it: gripper width holds rock-steady at ~0.085
+through the ringing, then starts collapsing toward 0 a few steps later (the
+fingers close further once nothing blocks them, confirming the plate had already
+slipped free).
+
+**Tried giving `descend_reader_60` (the phase before) more settle time** (30->50
+steps) so less momentum carries into `descend_reader_30`: fixed 3 of the 7
+(18, 54, 70 -- dist dropped from 7-11cm down to 1.7-2.4cm, in range for a future
+push-correction pass) but the full 100-seed run REGRESSED badly (47/100) --
+the added budget pushed several episodes' total step count close enough to
+`MAX_EPISODE_STEPS` (600) that other placements that used to have enough
+remaining budget no longer did. Reverted.
+
+**Not fixed. For a future session:** the real fix likely needs freeing budget
+from elsewhere in the sequence (not just adding more) so `descend_reader_60` can
+settle longer without pushing the total over budget, or addressing why these
+7 seeds' grasps are more marginal in the first place (the deeper, more
+robust fix, but a bigger investigation -- would mean tracing contact quality at
+`close_gripper` across many seeds, not just these 7).
+
+## A3: expert CLEARS THE 95% GATE -- 80% -> 95% (2026-12-14, same session)
+
+Picked the large-miss investigation back up and found the earlier "more settle
+time regressed everything" result (above) was itself built on a bug: a sweep
+script indexed `PHASES[9]` thinking it was `descend_reader_60`, but that's
+`above_reader` -- off by one. The REAL `descend_reader_60` is index 10. Redone
+with the correct index, the result reversed completely: **shorter dwell time at
+this phase makes things BETTER, not worse** (30 steps: 80/100; 12 steps: 93/100;
+50 steps: 47/100 -- smoothly monotonic once indexed correctly). Mechanism: this
+phase is a pure pass-through waypoint (nothing about the task cares where the arm
+is mid-transit), so there's no benefit to dwelling there, and apparently real
+cost -- the longer the hold, the more exposure to whatever marginal
+grasps have to the ordinary PD-actuator ringing discussed above. Confirmed this
+is specific to waypoint-only phases, not universal: `descend_to_reader` (the
+FINAL placement phase, where the single mid-phase correction actually needs to
+converge) showed the opposite pattern -- shortening it from 70 regressed hard
+(down to 26/100 at 30 steps), confirming it genuinely needs its long dwell for
+placement precision. Tested the other waypoint-only phases individually
+(`lift`, `reorient`, `transit_33`, `transit_66`, `above_reader` all shortened to
+12) -- each one INDIVIDUALLY regressed slightly (87-93/100, vs 94/100 baseline)
+when tested alone, so this "shorter is better" property does NOT generalize to
+every held phase -- it's specific to `descend_reader_60`/`descend_reader_30`.
+Also worth noting as a tooling lesson: this whole investigation branch was
+nearly derailed by a silent indexing bug in a throwaway sweep script, not the
+actual simulation -- worth double-checking `PHASES[i][0]` matches the intended
+name before trusting a sweep result, especially after the list has been edited.
+
+Also found **`push_move`'s budget had been left at 40 from an earlier experiment
+that measured identically whether it was 15 or 40** -- reclaimed the 25 unused
+steps back to 15, which is what revealed there was real slack (585->560 total)
+to work with for the fix above in the first place.
+
+Ran a joint grid search over `descend_reader_60`/`descend_reader_30`'s budgets
+(8-14 each) rather than tuning them independently, since they're adjacent and
+could interact: **`(8, 8)` -> 95/100**, clearing the >=95% gate for the first
+time. Reproducible (reran `eval_expert.py` twice, identical 95/100 both times --
+the simulation is fully deterministic given fixed seeds). Note this is
+**exactly** at the threshold with zero margin, not a comfortable pass -- worth
+being honest about rather than treating it as a solid green light; a future
+session could still look for a configuration with real margin above 95% (e.g.
+continuing to investigate the 2 still-known issues: the corner-wedging push
+case and the grip-ringing-on-marginal-grasps case, which together account for
+the remaining ~5 failures) before fully trusting this for large-scale data
+generation.
+
+**bench_pilot/expert.py's final PHASES configuration**, for reference:
+`above_plate`(40) -> `descend_60`(30) -> `descend_30`(30) -> `descend_to_plate`(30)
+-> `close_gripper`(15) -> `lift`(40) -> `reorient`(40) -> `transit_33`(30) ->
+`transit_66`(30) -> `above_reader`(30) -> `descend_reader_60`(8) ->
+`descend_reader_30`(8) -> `descend_to_reader`(70) -> `open_gripper`(15) ->
+`retract`(20) -> `push_approach`(15) -> `push_descend`(15) -> `push_move`(15) ->
+`push_retract`(15) -> `return_home`(20). Total 516 of 600 max steps.
+
+## A3 — record.py (LeRobotDataset v3.0 writer), 2026-12-19
+
+Fixed a stale docstring first: `expert.py`'s module docstring still said "52/100,
+NOT YET CLEARED" from before the 80% -> 95% tuning session — updated to the real
+95/100 result and its margin caveat.
+
+**`bench_pilot/record.py` built and working.** LeRobot 0.6.1's actual dataset-writer
+API (not documented anywhere obvious — found by introspecting
+`lerobot.datasets.lerobot_dataset.LeRobotDataset` and
+`lerobot.datasets.dataset_writer.DatasetWriter` directly):
+- `LeRobotDataset.create(repo_id, fps, features, root, ...)` returns a write-mode
+  dataset. `features` is a dict like
+  `{"action": {"dtype": "float32", "shape": (8,), "names": [...]}, "observation.state": {...}}`
+  — `timestamp`/`frame_index`/`episode_index`/`index`/`task_index` are NOT declared
+  here, they're auto-managed.
+- `dataset.add_frame(frame)` takes a dict of `{feature_name: value, "task": "<str>"}`
+  for ONE timestep — caller must NOT pass `timestamp`/`frame_index`, those are
+  computed from the running frame count and `fps`.
+- `dataset.save_episode()` commits the buffered frames and auto-increments
+  `episode_index` (from `meta.total_episodes`). `dataset.clear_episode_buffer()`
+  discards the buffered frames instead, WITHOUT consuming an episode-index slot —
+  this is what lets a failed episode just be dropped cleanly.
+- `dataset.finalize()` must be called once at the end, or footer metadata never gets
+  written and the dataset won't reload. Idempotent.
+
+**Design decisions:**
+- **Only successful episodes are recorded.** A failed episode would be bad
+  demonstration data (teaches the wrong behavior), so `record_dataset()` keeps
+  trying incrementing seeds until it collects the requested number of SUCCESSES,
+  silently skipping failures via `clear_episode_buffer()` — not a fixed attempt
+  count. At 95% expert success this costs ~1 extra attempt per ~20 episodes, not
+  worth tracking separately.
+- **Frame pairing**: `observation.state` for frame *t* is the state the action was
+  computed FROM (before `env.step`), not the result of it — the standard
+  imitation-learning convention (state_t, action_t) -> state_{t+1}. Easy to get
+  backwards by grabbing `obs` after `step()` instead of before.
+- **Seeds start at 100** (`RECORD_SEED_START`), not 0 — deliberately distinct from
+  both `EXPERT_TRAIN_SEEDS` (0-99, used to tune/gate the expert itself) and the
+  held-out `EVAL_SEEDS` (10000-10049) — recorded training data shouldn't reuse
+  either range.
+- No images recorded (`use_videos=False`, and no image features declared at all) —
+  matches `RECORD_IMAGES_LOCALLY=False` from A2's rendering-FPS finding. Deliverable
+  6 from `docs/specs/A3.md` (a replay/render pass) is still outstanding — explicitly
+  the lowest-priority A3 item per the spec, deferred.
+
+**Verified**: `tests/test_record.py` (new) records 2 episodes into a tmp dir and
+reloads via `LeRobotDataset(...)`, checking episode/frame counts and per-frame
+shapes — passes, and all 14 project tests still pass. Also ran the real CLI
+(`python -m bench_pilot.record --episodes 20`) end to end: 20 successful episodes,
+10,100 total frames, reloads correctly with `fps=30` and the expected
+`action`/`observation.state` feature keys, each shape (8,). Took ~17s wall-clock
+for 20 episodes (physics + IK, no rendering) — recording a few hundred episodes for
+A6 later will still be fast locally.
+
+## A4 — spec drafted, IAM blocker confirmed + least-privilege policy drafted (2026-12-19)
+
+Drafted `docs/specs/A4.md`. One real finding that shaped it: `lerobot` 0.6.1 ships its
+own training CLI (`lerobot-train`, console script -> `lerobot.scripts.lerobot_train`),
+so A4 doesn't need a custom training loop, just a correct config pointing it at our
+dataset + ACT. Evaluation still needs `bench_pilot/evaluate.py` to be custom, since
+success is task-specific (plate position/yaw tolerance) and `lerobot-eval` has no way
+to know that.
+
+**Confirmed the IAM blocker is still real**, by directly testing the CLI (not just
+reading old notes): `aws ec2 describe-instances` -> `UnauthorizedOperation`, `aws s3
+ls` -> `AccessDenied`, both on the laptop CLI identity. This was flagged "must resolve before
+A4" on 2026-12-12 and never actioned.
+
+**Drafted a least-privilege IAM fix** (`cloud/iam/`, not yet applied — waiting on
+Ravi): rather than just granting broad `ec2:*`/`s3:*` (the obvious quick fix), scoped
+it down:
+- the laptop CLI identity gets `RunInstances` restricted by Condition to `g6.xlarge` +
+  `us-east-1` + requiring the launch to tag `Project=BenchPilot` (so a leaked key
+  can't launch something bigger/pricier); `TerminateInstances` restricted to
+  instances already tagged `Project=BenchPilot` (can't touch the AgentGuard project's
+  resources on this shared account); `CreateTags` restricted to the moment of
+  `RunInstances` only (`ec2:CreateAction` condition); S3 access scoped to one named
+  bucket's ARN, not `arn:aws:s3:::*`.
+- The EC2 instance itself gets its OWN separate role (`benchpilot-training-instance-
+  role`, S3-only on the same bucket) rather than being handed the laptop CLI identity's own
+  keys via user-data -- avoids copying a long-lived key (shared with the AgentGuard
+  project) onto a disposable public-cloud box. the laptop CLI identity gets `iam:PassRole`
+  scoped to exactly that one role ARN, conditioned on `iam:PassedToService =
+  ec2.amazonaws.com` -- deliberately avoiding the classic `PassRole` + `RunInstances`
+  privilege-escalation path (a broad `Resource: "*"` PassRole would let this identity
+  launch an instance with ANY role attached, including an admin one).
+- All three JSON files validated as parseable; not yet attached to anything in AWS
+  (needs Ravi's console access -- Claude Code's own credentials don't have IAM write,
+  by design, so this can't be self-applied even if it wanted to). Step-by-step
+  instructions in `cloud/iam/README.md`.
+
+## Known rough edges
+
+**Known rough edge, not blocking (A2):** the `wrist` camera (mounted in `panda.xml`'s `hand`
+body) renders but clips through the hand's own geometry at its current offset
+(`pos="0 0 0.05"`), showing a dark semi-transparent silhouette in part of the frame.
+Cosmetic for now since `front` is the required camera and `wrist` is optional; revisit
+the offset if `wrist` actually gets used.
+

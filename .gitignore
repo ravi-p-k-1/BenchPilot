@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# BenchPilot data/outputs (go to S3 / HF / local data/, never git)
+data/
+outputs/
+*.mp4
+checkpoints/
+
+# Secrets
+.env
+*.pem
+
+# AWS account-identifying info (account ID, bucket/role ARNs) -- not credentials,
+# but no reason to publish them either. Local-only; cloud/iam/README.md has the
+# console steps to apply these by hand.
+cloud/iam/
+
+# OS / editor
+.DS_Store

@@ -1,0 +1,16 @@
+<mujoco model="sbs_plate">
+  <!-- SBS/ANSI microplate footprint: 127.76 x 85.48 x 14.4mm, ~50g (PLAN.md section 2).
+       Box half-extents below are half of those full dimensions. Inertia is the
+       closed-form solid-box formula: Ix=m/12*(b^2+c^2), Iy=m/12*(a^2+c^2), Iz=m/12*(a^2+b^2). -->
+  <asset>
+    <material name="plate_material" rgba="0.85 0.85 0.92 1" specular="0.3" shininess="0.4"/>
+  </asset>
+  <worldbody>
+    <body name="plate" pos="0.45 0.30 0.15">
+      <freejoint name="plate_free"/>
+      <inertial pos="0 0 0" mass="0.05" diaginertia="3.131e-5 6.888e-5 9.846e-5"/>
+      <geom name="plate_body" type="box" size="0.06388 0.04274 0.0072" material="plate_material"
+        condim="4" friction="1.0 0.01 0.0001" solref="0.004 1" solimp="0.95 0.99 0.001"/>
+    </body>
+  </worldbody>
+</mujoco>
