@@ -558,6 +558,72 @@ executed** -- Ravi asked to hold off launching anything real until he says so, a
 separately asked to always be told explicitly before any AWS resource gets
 created/deleted going forward (noted in memory, not just this session).
 
+## A4 — real launch/terminate test, two more IAM bugs found and fixed (2026-12-19)
+
+Ravi asked to actually test launch + terminate for real (pre-approved skipping a
+second confirmation before the terminate step specifically). Found and fixed two
+more real IAM issues along the way -- both are genuinely subtle AWS behaviors, not
+typos like the `RequestTag` one earlier:
+
+1. **`ec2:RunInstances` on `Resource: "*"` still got denied** with
+   `UnauthorizedOperation ... on resource: arn:aws:ec2:...:network-interface/*`.
+   Root cause: `RunInstances` is authorized separately against EVERY resource type
+   the launch touches (instance, network-interface, subnet, volume, image,
+   key-pair) -- not just the instance being created. The `ec2:InstanceType`
+   condition key only exists in the request context when AWS evaluates the
+   **instance** resource; it's simply absent when evaluating e.g. the
+   network-interface. A `StringEquals` condition on a key that's missing from the
+   context evaluates to **false**, not "skipped" -- so that condition silently
+   denied the network-interface check even though `Resource: "*"` should have
+   matched syntactically. Fix: split into two statements -- one scoped to
+   `arn:...:instance/*` carrying the real restrictions (instance type + required
+   tag), and one covering the other resource types (network-interface, subnet,
+   image, volume, key-pair, security-group) with only the region condition, since
+   `ec2:InstanceType` doesn't apply to them at all.
+2. **`AuthFailure.ServiceLinkedRoleCreationNotPermitted`** -- the account had never
+   launched a Spot instance before, so AWS tried to auto-create the
+   `AWSServiceRoleForEC2Spot` service-linked role as part of the call, which
+   `agentguard-dev` can't do (no `iam:CreateServiceLinkedRole`, deliberately). This
+   is a one-time, account-level thing, not a recurring permission gap -- rather
+   than grant that permission permanently for a one-time bootstrap event, Ravi ran
+   `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`
+   himself via CloudShell (an identity with IAM write, not `agentguard-dev`). Works
+   for every future Spot launch on this account from now on.
+
+Also added `ec2:DescribeVolumes`, `ec2:DescribeSpotInstanceRequests`,
+`ec2:GetConsoleOutput` to the read-only statement -- all genuinely read-only, needed
+so residual-resource checks and bootstrap-progress checks don't themselves require
+going back to the console for yet another permission.
+
+**Third attempt launched successfully**: `i-027891e7dbe2740f2`, `g6.xlarge` Spot,
+us-east-1d, reached `running`, public IP assigned. Polled `get-console-output` for
+~5 minutes (via a backgrounded poll loop, not a blind wait) looking for
+`bootstrap.sh`'s own `"[bootstrap] done"` marker or an error signature -- got
+**no console output at all** in that window. Rather than let a billable GPU instance
+idle further just to watch a log, terminated it once the actual goal of this test
+(prove the IAM policy + launch/terminate scripts work end-to-end) was already
+confirmed. **Open item**: `bootstrap.sh`'s internal success (clone, venv, CUDA
+check) was NOT verified this round -- next real test should either poll longer or
+launch with an SSH key (`cloud/launch_training_instance.sh <key-name>`) for direct
+log access instead of relying on console output, which can be slow to populate.
+
+**Residual-resource sweep after terminating** (Ravi asked to always check this):
+confirmed `terminated` state via the teardown script's own wait, then independently
+re-checked -- zero EBS volumes anywhere in the region (root volume's
+`DeleteOnTermination` default held), network interface + security group were both
+set to auto-delete in the launch spec (confirmed via the Spot request's
+`LaunchSpecification`), and no new security group was created (used the VPC's
+existing default). One finding that looked like a residual but isn't: the Spot
+instance request (`sir-bwmg2a3g`) still shows `State: active, Status: fulfilled`
+after the instance is terminated -- this is normal, documented behavior for
+`Type: "one-time"` requests (the request record reflects "successfully fulfilled
+once," not the current instance state) and does NOT mean anything could relaunch --
+`InstanceInterruptionBehavior: "terminate"` + `Type: "one-time"` both confirm no
+retry/persistence logic is attached. Not billable, nothing to clean up.
+
+**Total cost**: one `g6.xlarge` Spot instance (~$0.80/hr list rate) for ~12-14
+minutes end to end -- a few cents.
+
 ## Known rough edges
 
 **Known rough edge, not blocking (A2):** the `wrist` camera (mounted in `panda.xml`'s `hand`

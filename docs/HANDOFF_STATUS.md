@@ -14,8 +14,12 @@ marginal grasps) still account for the remaining ~5 failures; not re-investigate
 session, just not re-blocking `record.py` since it only records successful episodes.
 A3's deliverable 6 (replay/render pass for images) is still outstanding — explicitly the
 lowest-priority A3 item per `docs/specs/A3.md`, deferred to whenever image capture is
-actually needed. **A4's IAM blocker is resolved and the cloud/ scripts are written
-but not yet launched** — see the A4 section below. Note:
+actually needed. **A4's IAM blocker is resolved, and the launch/terminate pipeline
+is now proven against the real account** — a real `g6.xlarge` Spot instance was
+launched and cleanly terminated end to end, with a confirmed-clean residual-resource
+sweep after (see the A4 section below). `bootstrap.sh`'s internal success (clone,
+venv, CUDA check) is still unverified — next real run should check that directly.
+Note:
 `PLAN.md`/`HANDOFF_STATUS.md` live under `docs/` and `A1.md`/`A2.md`/`A3.md` under
 `docs/specs/`, matching `PLAN.md` §4's layout.
 
@@ -323,15 +327,49 @@ run yet** -- Ravi wants to hold off launching anything real, and has asked to be
 told explicitly before any AWS resource is created/deleted going forward (saved to
 memory, not just this session). Full detail in `NOTES.md`.
 
+## A4: real launch/terminate test passed; 2 more IAM bugs found + fixed (2026-12-19)
+Ravi asked to actually run the launch/terminate scripts for real (pre-approved
+skipping a confirmation specifically before termination). Hit and fixed two more
+real IAM issues, neither a typo like the earlier `RequestTag` one:
+1. `ec2:RunInstances` on `Resource: "*"` still got denied on the
+   `network-interface` resource -- `RunInstances` is authorized separately against
+   every resource type a launch touches, and `ec2:InstanceType` doesn't exist in
+   the request context for non-instance resource types, so that condition silently
+   denied them. Fixed by splitting into two statements (one for the `instance`
+   resource type carrying the real restrictions, one for the other resource types
+   with no instance-type condition).
+2. `AuthFailure.ServiceLinkedRoleCreationNotPermitted` -- first-ever Spot launch on
+   this account needed the `AWSServiceRoleForEC2Spot` service-linked role
+   auto-created, which `agentguard-dev` can't do. One-time account fix, not a
+   recurring permission gap -- Ravi ran
+   `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`
+   himself via CloudShell rather than granting that permanently.
+
+**Third attempt launched successfully**: real `g6.xlarge` Spot instance, reached
+`running`. Polled console output ~5 min looking for bootstrap's completion marker --
+got no output in that window (not necessarily a failure, console output can be slow
+to populate), so terminated rather than let a billable GPU instance idle further,
+since the actual goal (prove the pipeline works) was already met.
+**Terminated cleanly, independently re-verified**: zero EBS volumes left anywhere in
+the region, network interface + security group both auto-deleted per the launch
+spec, no new security group created. One thing that looked like a residual but
+isn't: the Spot request still shows `active`/`fulfilled` after termination -- normal
+or `Type: "one-time"` requests, not a sign anything could relaunch. Total cost: a
+`g6.xlarge` Spot instance for ~12-14 minutes, a few cents. Full detail in
+`NOTES.md`.
+
 ## Next step
-**Ready to launch and test the real pipeline, pending Ravi's go-ahead.** When he's
-ready: run `cloud/launch_training_instance.sh` (tell him first, per his standing
-instruction), record ~100 training episodes locally
+**The launch/terminate pipeline is proven; `bootstrap.sh`'s internal success is
+still unverified.** Before the real A4 training run: either poll console output
+longer, or (better) launch with an SSH key
+(`cloud/launch_training_instance.sh <key-name>`) for direct log access, to confirm
+the repo clones, the venv installs from `requirements.lock`, and CUDA is actually
+visible inside the instance. Then: record ~100 training episodes locally
 (`bench_pilot/record.py --episodes 100`), upload to S3, train ACT via `lerobot-train`
 on the instance, sync the checkpoint back, build `bench_pilot/evaluate.py` against
-the 50 held-out `EVAL_SEEDS`, then run `cloud/terminate_training_instance.sh` and
-confirm nothing's left running (tell him that too). Full deliverable list in
-`docs/specs/A4.md`.
+the 50 held-out `EVAL_SEEDS`, then terminate and confirm nothing's left running
+(tell Ravi before/after each real resource change, per his standing instruction).
+Full deliverable list in `docs/specs/A4.md`.
 
 Below this point is an older "next step" entry, left for history:
 
