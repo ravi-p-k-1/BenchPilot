@@ -750,3 +750,57 @@ body) renders but clips through the hand's own geometry at its current offset
 Cosmetic for now since `front` is the required camera and `wrist` is optional; revisit
 the offset if `wrist` actually gets used.
 
+## A5 — teleop built, iterated through real usability problems (2026-12-21)
+
+Drafted `docs/specs/A5.md`, built `bench_pilot/teleop/keyboard_teleop.py`. Moved
+`down_facing_quat` from `expert.py` into `ik.py` (shared convention, now used by
+both scripted and human control) -- verified the move is behavior-preserving
+(`eval_expert.py` still reports exactly 95/100 after it).
+
+Pre-checked the one real unknown with `scripts/teleop_window_check.py` before
+building the real thing: everything rendered so far this project used MuJoCo's
+OFFSCREEN renderer (saves to PNG/video, no real window) -- confirmed WSLg actually
+displays an interactive on-screen window with working keyboard focus on this
+machine, which was untested until now.
+
+Four real problems found only once Ravi actually drove it, not from code review:
+
+1. **`FileExistsError` on a second session.** `LeRobotDataset.create()` refuses a
+   path that already exists (safety guard). Teleop is meant to run across many
+   sessions (unlike `record.py`'s typical one-shot full regeneration) -- fixed by
+   using `LeRobotDataset.resume()` when the root already exists, `create()` only
+   for a genuinely fresh path. Seed counter on resume starts from
+   `TELEOP_SEED_START + dataset.num_episodes` so repeated sessions don't reuse seeds.
+2. **Consistent timeouts + "I forget the home position."** There was zero feedback
+   of any kind -- no indication of distance to home, distance to target, or
+   remaining step budget. Added a periodic terminal status printout (every 15
+   steps). Also raised `TELEOP_TRANSLATION_STEP_M` (0.004->0.008) and
+   `TELEOP_YAW_STEP_RAD` (0.03->0.05): the math on the old rate was tight even in
+   theory against the fixed 600-step budget (~0.6m lateral + up to ~0.6m vertical
+   round trip), before counting correction/learning-curve steps. Deliberately did
+   NOT raise `MAX_EPISODE_STEPS` itself -- it's the task's own locked definition,
+   shared with the scripted expert; changing it for human episodes only would make
+   human vs. scripted data not comparable for A6.
+3. **The status printout itself caused a real false read.** Ravi saw
+   `plate->reader: 0.01m` against a `< 0.01m` threshold and asked if that counted --
+   genuinely unanswerable from 2 rounded decimals (could be 0.0094, could be
+   0.0103). Rewrote `_print_status` to show all 5 of `env._check_success()`'s
+   conditions individually at 4 decimals with their thresholds and an explicit
+   PASS/FAIL, plus a final `SUCCESS:` line that calls `env._check_success()`
+   directly -- ground truth, not a second copy of the logic that could silently
+   drift out of sync with the real check.
+4. **Ravi's suggestion**: pair `Backspace` (fail/discard) with an explicit start
+   action, rather than every episode starting (and its clock ticking) the instant
+   the scene resets. Added an idle/active state machine: `Enter` is now
+   contextual -- starts the episode while idle, attempts save while active (same
+   as before). All movement/gripper keys are no-ops while idle. Confirmed via a
+   scripted check (simulated key events, not real input) that the state machine
+   transitions correctly: idle -> W key does nothing -> Enter -> active -> Space
+   toggles gripper -> Backspace sets discard.
+
+**Not yet confirmed**: an actual completed episode saving and reloading correctly
+end-to-end. Movement, status feedback, and idle/start all verified working in
+isolation; Ravi hadn't yet landed a full successful placement with the
+latest (faster, better-instrumented) build by the end of this session. Picking
+this up next session -- see `HANDOFF_STATUS.md`.
+

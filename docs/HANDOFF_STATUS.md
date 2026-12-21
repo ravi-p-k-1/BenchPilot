@@ -1,6 +1,18 @@
 # HANDOFF_STATUS — BenchPilot
 
-_Last updated: 2026-12-21_
+_Last updated: 2026-12-21 (A5 in progress, continuing next session)_
+
+## RESUME HERE NEXT SESSION
+**A5 (teleop) is built but not yet confirmed to produce a real saved episode.**
+Ravi has test-driven it (movement works, status feedback works, idle/start state
+works) but has not yet successfully completed a full task and gotten an episode to
+actually save. Next session: have him try again with the current build (exact
+command: `cd ~/BenchPilot && source .venv/bin/activate && python -m
+bench_pilot.teleop.keyboard_teleop`) and confirm at least one real episode saves
+and reloads correctly -- that's what closes A5 per `docs/specs/A5.md`. The 50-demo
+collection itself is a separate follow-up, not required to close A5. Also still
+pending (Ravi's own action, not blocking A5): resubmitting the AWS Service Quota
+increase (16 vCPUs for A6) -- see the dedicated section below for exact steps.
 
 ## Current phase
 Part A — Robot learning (December). **A0, A1, A2, A3 are done** (as of 2026-12-19).
@@ -439,15 +451,68 @@ correctly, one sent to Ravi directly. Full detail in `NOTES.md`.
 the real account at least once: IAM, launch/bootstrap/terminate, image-inclusive
 recording, real training, real evaluation with video output.
 
+## A5: teleop built, iterated on real feedback, not yet confirmed saving (2026-12-21)
+Decided to move to A5 rather than immediately record A4's fuller dataset (that
+decision -- full dataset + retrain, or EC2 rendering speed check -- is still open,
+see below). Drafted `docs/specs/A5.md`, built `bench_pilot/teleop/keyboard_teleop.py`
+reusing `solve_ik` and `record.py`'s dataset-writing API. Moved `down_facing_quat`
+out of `expert.py` into `ik.py` (shared by both now) -- verified behavior-preserving
+(expert still scores exactly 95/100 after the move).
+
+Pre-checked with `scripts/teleop_window_check.py` first: confirmed WSLg displays an
+interactive window and keyboard focus works correctly on Ravi's machine (a real
+unknown -- everything rendered so far this project used MuJoCo's OFFSCREEN
+renderer, never an actual on-screen window).
+
+**Iterated through three real problems found only by Ravi actually driving it:**
+1. Second session hit `FileExistsError` -- `LeRobotDataset.create()` refuses a path
+   that already exists. Fixed: resume via `LeRobotDataset.resume()` if the root
+   exists, matching that teleop (unlike `record.py`) is meant to run across many
+   sessions, not one shot.
+2. Consistent timeouts + "I forget the home position" -- there was zero feedback of
+   any kind. Added a periodic status printout and roughly doubled the movement step
+   size (old rate was tight against the fixed 600-step budget even in theory).
+3. The rounded status numbers caused an actual false read (an 0.01m-displayed
+   distance against a <0.01m threshold is ambiguous -- could be either side).
+   Rewrote to show exact values + thresholds + explicit PASS/FAIL for all 5 success
+   conditions, plus a ground-truth `SUCCESS:` line calling `env._check_success()`
+   directly rather than a second copy of its logic.
+4. Ravi's suggestion: pair Backspace (fail/discard) with an explicit start action --
+   added an idle/active state; every episode now starts idle (nothing steps or
+   records, clock not ticking) until Enter is pressed. Enter is contextual: starts
+   when idle, attempts save when active (only actually saves if `env._check_success()`
+   is genuinely true -- confirmed the automatic per-step success check still fires
+   too, Enter is an additional manual check layered on top, not a replacement).
+
+**Not yet confirmed**: a real completed episode actually saving and reloading
+correctly. Movement, status feedback, and the idle/start flow all work; Ravi
+hasn't yet landed a full successful placement with the current (faster, better-
+informed) build. Full detail of all four fixes in `NOTES.md`.
+
 ## Next step
-**New decision, not part of A4**: record the full dataset (100+ episodes, ~2.5-2.7
-hrs locally at the measured rate) and retrain with more steps, to get a checkpoint
-actually worth evaluating at full scale -- vs. moving on to other work and treating
-A4's current proof-of-pipeline state as sufficient for now. Ravi hasn't decided
-yet. If proceeding: also worth revisiting whether EC2-side rendering is faster than
-local (A2's slowness finding was WSL2-passthrough-specific, untested on a real
-Linux GPU box) before committing to a multi-hour local render for A6's larger
-`scripted-full` (~300 episodes) eventually.
+**Resume A5 next session**: have Ravi try driving again with the current build
+(`python -m bench_pilot.teleop.keyboard_teleop`) and confirm at least one real
+episode saves + reloads correctly -- that closes A5 per `docs/specs/A5.md` (the
+full 50-demo collection is a separate follow-up, not required to close it).
+
+Separately still undecided, not blocking A5: whether to record A4's full
+scripted dataset (100+ episodes, ~2.5-2.7 hrs locally) and retrain for a checkpoint
+worth evaluating at full scale, vs. treating A4's proof-of-pipeline state as
+sufficient for now and moving on. If proceeding, also worth checking whether
+EC2-side rendering is faster than local before committing to a multi-hour render
+for A6's eventual ~300-episode `scripted-full`.
+
+## AWS Service Quota -- still pending, Ravi's action (flagged again 2026-12-21)
+16 vCPUs requested for G/VT instances during A0, only 8 auto-approved. Not a
+blocker through A5 (one instance at a time only ever needs 4 vCPUs) but matters
+for **A6**, which wants up to 4 Spot instances in parallel -- capped at 2-way
+instead of 4-way until this is resolved. Manual review for G/VT family increases
+typically takes 1-3 business days, so this should go in before A6's window
+(`PLAN.md` §5: Dec 21-27) gets much further along. Steps: Service Quotas console
+(region switched to us-east-1) -> Amazon EC2 -> "Running On-Demand G and VT
+instances" -> request increase to 16 -> repeat for "All G and VT Spot Instance
+Requests" -> both likely need a short written justification given they exceed
+auto-approval. Still not submitted as of this update.
 
 Below this point are older "next step" entries, left for history:
 
