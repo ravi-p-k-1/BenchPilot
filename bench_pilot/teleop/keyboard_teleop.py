@@ -43,13 +43,16 @@ from bench_pilot.config import (
     CONTROL_HZ,
     IMG_H,
     IMG_W,
+    MAX_EPISODE_STEPS,
     TELEOP_SEED_START,
     TELEOP_TRANSLATION_STEP_M,
     TELEOP_YAW_STEP_RAD,
 )
-from bench_pilot.env import BenchPilotEnv
+from bench_pilot.env import BenchPilotEnv, _angle_diff_deg, _yaw_from_quat
 from bench_pilot.ik import down_facing_quat, solve_ik
 from bench_pilot.record import FEATURES, IMAGE_FEATURE, TASK
+
+STATUS_PRINT_EVERY_N_STEPS = 15  # frequent enough to be useful, not spammy
 
 DEFAULT_REPO_ID = "benchpilot/deck_to_reader_human"
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent.parent / "data" / "deck_to_reader_human"
@@ -144,6 +147,27 @@ class KeyboardTeleop:
         self.gripper_open = True
         return obs, target_pos, target_yaw
 
+    def _print_status(self, step: int) -> None:
+        """Live feedback on the two things a human can't otherwise see: how far
+        the hand is from "home" (there's no visual marker for it in the scene),
+        and how close the plate actually is to the reader target -- both exactly
+        as env.py's own success check measures them, not an approximation."""
+        env = self.env
+        hand_pos = env.data.xpos[env._hand_body_id]
+        home_dist = float(np.linalg.norm(hand_pos - env._home_hand_pos))
+
+        plate_pos = env.data.xpos[env._plate_body_id]
+        site_pos = env.data.site_xpos[env._reader_site_id]
+        plate_dist = float(np.linalg.norm(plate_pos[:2] - site_pos[:2]))
+        plate_yaw = _yaw_from_quat(env.data.xquat[env._plate_body_id])
+        yaw_err = min(_angle_diff_deg(plate_yaw, 0), _angle_diff_deg(plate_yaw, np.pi))
+
+        gripper_state = "open" if self.gripper_open else "closed"
+        print(
+            f"  [step {step}/{MAX_EPISODE_STEPS}] hand->home: {home_dist:.2f}m | "
+            f"plate->reader: {plate_dist:.2f}m (yaw off {yaw_err:.0f} deg) | gripper {gripper_state}"
+        )
+
     def run(self, repo_id: str = DEFAULT_REPO_ID, root: Path = DEFAULT_ROOT) -> None:
         # A teleop session is meant to be run many times over (collecting demos
         # across more than one sitting), unlike record.py's typical one-shot full
@@ -166,10 +190,12 @@ class KeyboardTeleop:
 
         seed = TELEOP_SEED_START + dataset.num_episodes
         episodes_saved = 0
+        step_in_episode = 0
         obs, target_pos, target_yaw = self._reset_episode(seed)
 
         print("Teleop running -- click the window to focus it, then drive.")
         print("W/S/A/D/R/F move, Q/E rotate, Space gripper, Enter save, Backspace discard, Esc quit.")
+        self._print_status(step_in_episode)
 
         while not glfw.window_should_close(self.window) and not self.quit:
             glfw.poll_events()
@@ -200,6 +226,9 @@ class KeyboardTeleop:
                     "task": TASK,
                 }
             )
+            step_in_episode += 1
+            if step_in_episode % STATUS_PRINT_EVERY_N_STEPS == 0:
+                self._print_status(step_in_episode)
 
             if terminated:  # env.py: terminated is exactly info["success"]
                 dataset.save_episode()
@@ -207,10 +236,12 @@ class KeyboardTeleop:
                 print(f"Saved episode {episodes_saved} (seed {seed}).")
                 seed += 1
                 obs, target_pos, target_yaw = self._reset_episode(seed)
+                step_in_episode = 0
             elif truncated:
                 dataset.clear_episode_buffer()
                 print(f"Timed out without success -- retrying seed {seed}.")
                 obs, target_pos, target_yaw = self._reset_episode(seed)
+                step_in_episode = 0
             elif self.save_requested:
                 self.save_requested = False
                 if info["success"]:
@@ -219,6 +250,7 @@ class KeyboardTeleop:
                     print(f"Saved episode {episodes_saved} (seed {seed}).")
                     seed += 1
                     obs, target_pos, target_yaw = self._reset_episode(seed)
+                    step_in_episode = 0
                 else:
                     print("Not successful yet (plate not placed / gripper not open / arm not home) -- keep going, or Backspace to discard.")
             elif self.discard_requested:
@@ -226,6 +258,7 @@ class KeyboardTeleop:
                 dataset.clear_episode_buffer()
                 print(f"Discarded -- retrying seed {seed}.")
                 obs, target_pos, target_yaw = self._reset_episode(seed)
+                step_in_episode = 0
 
         dataset.finalize()
         glfw.terminate()

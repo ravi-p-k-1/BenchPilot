@@ -20,11 +20,12 @@ EXPERT_TRAIN_SEEDS = list(range(0, 100))
 TELEOP_SEED_START = 1000
 
 # Teleop control step sizes (A5): how far the Cartesian target moves per control
-# step (1/CONTROL_HZ seconds) while a key is held. Tuned for "comfortable human
-# driving speed", not any physical constraint -- first-guess defaults, adjust by
-# feel once actually driving it.
-TELEOP_TRANSLATION_STEP_M = 0.004  # ~12cm/s at CONTROL_HZ=30
-TELEOP_YAW_STEP_RAD = 0.03  # ~0.9 rad/s at CONTROL_HZ=30
+# step (1/CONTROL_HZ seconds) while a key is held. First real test (0.004/0.03)
+# consistently timed out at MAX_EPISODE_STEPS before completing deck->reader
+# (~0.6m lateral + ~0.3-0.6m vertical round trip -- tight even in theory at that
+# rate, before counting correction/learning-curve steps) -- raised both.
+TELEOP_TRANSLATION_STEP_M = 0.008  # ~24cm/s at CONTROL_HZ=30
+TELEOP_YAW_STEP_RAD = 0.05  # ~1.5 rad/s at CONTROL_HZ=30
 
 # Task parameters (PLAN.md section 3, "deck-to-reader transfer").
 MAX_EPISODE_STEPS = 600  # 20s at CONTROL_HZ=30
