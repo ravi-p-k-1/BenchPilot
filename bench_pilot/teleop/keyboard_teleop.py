@@ -41,9 +41,13 @@ from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 from bench_pilot.config import (
     CONTROL_HZ,
+    GRIPPER_OPEN_FRACTION,
+    HOME_POS_TOL_M,
     IMG_H,
     IMG_W,
     MAX_EPISODE_STEPS,
+    SUCCESS_POS_TOL_M,
+    SUCCESS_YAW_TOL_DEG,
     TELEOP_SEED_START,
     TELEOP_TRANSLATION_STEP_M,
     TELEOP_YAW_STEP_RAD,
@@ -148,25 +152,47 @@ class KeyboardTeleop:
         return obs, target_pos, target_yaw
 
     def _print_status(self, step: int) -> None:
-        """Live feedback on the two things a human can't otherwise see: how far
-        the hand is from "home" (there's no visual marker for it in the scene),
-        and how close the plate actually is to the reader target -- both exactly
-        as env.py's own success check measures them, not an approximation."""
+        """Live feedback on exactly the five conditions env.py's own
+        _check_success() checks -- each shown as (value vs threshold) PASS/FAIL,
+        not rounded numbers a human has to eyeball against a remembered
+        threshold (that ambiguity is what caused a real false-success read
+        during testing: 0.01m rounded for display could have been 0.0094
+        (pass) or 0.0103 (fail) against the <0.01m threshold -- impossible to
+        tell from 2 decimals). The overall SUCCESS line calls
+        env._check_success() directly -- ground truth, not a re-derived copy
+        of its logic that could silently drift out of sync with it."""
         env = self.env
+
+        def mark(ok: bool) -> str:
+            return "PASS" if ok else "FAIL"
+
         hand_pos = env.data.xpos[env._hand_body_id]
         home_dist = float(np.linalg.norm(hand_pos - env._home_hand_pos))
+        home_ok = home_dist < HOME_POS_TOL_M
 
         plate_pos = env.data.xpos[env._plate_body_id]
         site_pos = env.data.site_xpos[env._reader_site_id]
         plate_dist = float(np.linalg.norm(plate_pos[:2] - site_pos[:2]))
+        pos_ok = plate_dist < SUCCESS_POS_TOL_M
+
         plate_yaw = _yaw_from_quat(env.data.xquat[env._plate_body_id])
         yaw_err = min(_angle_diff_deg(plate_yaw, 0), _angle_diff_deg(plate_yaw, np.pi))
+        yaw_ok = yaw_err < SUCCESS_YAW_TOL_DEG
 
-        gripper_state = "open" if self.gripper_open else "closed"
-        print(
-            f"  [step {step}/{MAX_EPISODE_STEPS}] hand->home: {home_dist:.2f}m | "
-            f"plate->reader: {plate_dist:.2f}m (yaw off {yaw_err:.0f} deg) | gripper {gripper_state}"
-        )
+        width = env.data.qpos[env._finger1_qpos_adr] + env.data.qpos[env._finger2_qpos_adr]
+        width_frac = width / env._max_width
+        gripper_ok = width_frac > GRIPPER_OPEN_FRACTION
+
+        touching = env._plate_touching_gripper()
+        not_touching_ok = not touching
+
+        print(f"  [step {step}/{MAX_EPISODE_STEPS}]")
+        print(f"    plate->reader:  {plate_dist:.4f}m  (need < {SUCCESS_POS_TOL_M:.4f}m)  {mark(pos_ok)}")
+        print(f"    plate yaw off:  {yaw_err:.2f} deg  (need < {SUCCESS_YAW_TOL_DEG} deg)  {mark(yaw_ok)}")
+        print(f"    gripper width:  {width_frac:.1%} open  (need > {GRIPPER_OPEN_FRACTION:.0%})  {mark(gripper_ok)}")
+        print(f"    plate touching gripper: {touching}  (need False)  {mark(not_touching_ok)}")
+        print(f"    hand->home:     {home_dist:.4f}m  (need < {HOME_POS_TOL_M:.4f}m)  {mark(home_ok)}")
+        print(f"    SUCCESS: {env._check_success()}")
 
     def run(self, repo_id: str = DEFAULT_REPO_ID, root: Path = DEFAULT_ROOT) -> None:
         # A teleop session is meant to be run many times over (collecting demos
