@@ -18,7 +18,12 @@ supports `--with-images`. **A4's first real training run succeeded end-to-end**
 (2026-12-21): ACT trained for real (3000 steps, loss 0.806) on a 20-episode
 image-included dataset on a real `g6.xlarge` Spot instance; checkpoint downloaded
 locally to `checkpoints/act_scripted_20/003000/`; instance terminated, zero residual
-resources. **Only `bench_pilot/evaluate.py` remains before A4 is fully closed.** Note:
+resources. **`bench_pilot/evaluate.py` is built and smoke-tested — A4 is fully
+closed.** 5-seed smoke eval: 0/5 success (expected -- this checkpoint was never
+meant to perform well), 2 eval videos saved and verified. The real open question
+now is a NEW decision, not part of A4: whether to record the full dataset (100+
+episodes) and retrain for a checkpoint actually worth evaluating at full scale.
+Note:
 `PLAN.md`/`HANDOFF_STATUS.md` live under `docs/` and `A1.md`/`A2.md`/`A3.md` under
 `docs/specs/`, matching `PLAN.md` §4's layout.
 
@@ -416,13 +421,33 @@ batch/render jobs) regardless of whether AWS is involved -- both duration
 estimates this session (training time, image-recording time) were wrong when
 first given, which is exactly why.
 
+## A4: evaluate.py built, smoke-tested, A4 CLOSED (2026-12-20)
+Built `bench_pilot/evaluate.py`. One real fix: the checkpoint's saved pre/post-
+processor pipelines have the training machine's `cuda` device baked into their
+`device_processor` step -- loading on this CPU-only laptop needed an explicit
+`preprocessor_overrides`/`postprocessor_overrides` device override, not just
+`policy.to("cpu")`.
+
+Per Ravi's tightened standing instruction, flagged the full 50-seed eval's real
+cost (~95 min, same rendering bottleneck as recording) before running it. Ravi
+then asked the better question: why run the FULL eval against a checkpoint we
+already know isn't meant to perform well? Added `--num-seeds` to `evaluate.py` for
+smoke checks, ran 5 seeds (~1 min): 0/5 success (expected), 2 videos saved
+correctly, one sent to Ravi directly. Full detail in `NOTES.md`.
+
+**A4 is fully closed.** Every deliverable in `docs/specs/A4.md` has run against
+the real account at least once: IAM, launch/bootstrap/terminate, image-inclusive
+recording, real training, real evaluation with video output.
+
 ## Next step
-**Build `bench_pilot/evaluate.py`** -- the last A4 deliverable. Load the
-`checkpoints/act_scripted_20/003000/` checkpoint, run it against the 50 held-out
-`EVAL_SEEDS` in `BenchPilotEnv`, report a real success rate, save eval videos. No
-quality expectations for this specific checkpoint (20 episodes / 3000 steps is a
-pipeline-proof run, not a converged policy) -- the point is confirming the eval
-loop itself works. Full deliverable list in `docs/specs/A4.md`.
+**New decision, not part of A4**: record the full dataset (100+ episodes, ~2.5-2.7
+hrs locally at the measured rate) and retrain with more steps, to get a checkpoint
+actually worth evaluating at full scale -- vs. moving on to other work and treating
+A4's current proof-of-pipeline state as sufficient for now. Ravi hasn't decided
+yet. If proceeding: also worth revisiting whether EC2-side rendering is faster than
+local (A2's slowness finding was WSL2-passthrough-specific, untested on a real
+Linux GPU box) before committing to a multi-hour local render for A6's larger
+`scripted-full` (~300 episodes) eventually.
 
 Below this point are older "next step" entries, left for history:
 

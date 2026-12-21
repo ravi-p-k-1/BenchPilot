@@ -124,9 +124,13 @@ def main() -> None:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--num-videos", type=int, default=DEFAULT_NUM_VIDEOS)
     parser.add_argument("--video-dir", default=str(DEFAULT_VIDEO_DIR))
+    parser.add_argument(
+        "--num-seeds", type=int, default=len(EVAL_SEEDS), help="evaluate only the first N of EVAL_SEEDS (smoke checks)"
+    )
     args = parser.parse_args()
 
-    evaluate(Path(args.checkpoint), EVAL_SEEDS, args.device, args.num_videos, Path(args.video_dir))
+    seeds = EVAL_SEEDS[: args.num_seeds]
+    evaluate(Path(args.checkpoint), seeds, args.device, args.num_videos, Path(args.video_dir))
 
 
 if __name__ == "__main__":

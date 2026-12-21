@@ -714,6 +714,34 @@ report success rate + save videos) remains before A4 is fully closed. No real
 quality expectations for THIS checkpoint -- 20 episodes / 3000 steps is a proof run,
 not a converged policy.
 
+## A4 — evaluate.py built and smoke-tested; A4 fully closed (2026-12-20)
+
+Built `bench_pilot/evaluate.py`. One real fix needed beyond the obvious: the
+checkpoint's saved pre/post-processor pipelines have the TRAINING machine's device
+(`cuda`) baked into their `device_processor` step, so loading them on this
+CPU-only laptop needs an explicit `preprocessor_overrides`/`postprocessor_overrides`
+device override passed to `make_pre_post_processors` -- `policy.to("cpu")` alone
+isn't enough, since that only moves the policy's own weights, not the separately-
+saved/loaded processor pipeline.
+
+Per Ravi's tightened standing instruction (ask before long-running tasks, not just
+announce), flagged the full 50-seed eval's real cost (~95 min, rendering-bound,
+same bottleneck as recording) before running it. Ravi's own question --
+"didn't we think to record 100 episodes first?" -- correctly identified that running
+the FULL 50-seed eval against a checkpoint we already know isn't meant to perform
+well wouldn't teach us anything; what actually needed proving was just that the
+eval loop itself works. Added `--num-seeds` to `evaluate.py` for exactly this kind
+of smoke check, ran 5 seeds (~1 min, not 95): **0/5 success (expected, not a bug)**,
+2 eval videos saved correctly (~1.1-1.2MB mp4s, 240x320). One sent to Ravi directly.
+
+**A4 is now fully closed** -- every deliverable in `docs/specs/A4.md` has actually
+run against the real account: IAM, launch/bootstrap/terminate, image-inclusive
+recording, real training, real evaluation with video output. The real decision
+left is a NEW one, not part of closing A4: whether to record the full dataset
+(100+ episodes) and retrain for a checkpoint actually worth evaluating at full
+scale -- that's a deliberate follow-up, not something to fold into "prove the
+pipeline once."
+
 ## Known rough edges
 
 **Known rough edge, not blocking (A2):** the `wrist` camera (mounted in `panda.xml`'s `hand`
