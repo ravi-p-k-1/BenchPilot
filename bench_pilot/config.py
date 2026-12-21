@@ -13,6 +13,19 @@ EVAL_SEEDS = list(range(10_000, 10_050))
 # held-out EVAL_SEEDS above so the gate never trains on (or peeks at) eval data.
 EXPERT_TRAIN_SEEDS = list(range(0, 100))
 
+# Seeds for human teleop demos (A5), deliberately far from EXPERT_TRAIN_SEEDS/
+# EVAL_SEEDS above and with plenty of headroom below EVAL_SEEDS for scripted data
+# to grow into (A6's scripted-full condition needs ~300 scripted episodes) without
+# ever colliding with teleop's range.
+TELEOP_SEED_START = 1000
+
+# Teleop control step sizes (A5): how far the Cartesian target moves per control
+# step (1/CONTROL_HZ seconds) while a key is held. Tuned for "comfortable human
+# driving speed", not any physical constraint -- first-guess defaults, adjust by
+# feel once actually driving it.
+TELEOP_TRANSLATION_STEP_M = 0.004  # ~12cm/s at CONTROL_HZ=30
+TELEOP_YAW_STEP_RAD = 0.03  # ~0.9 rad/s at CONTROL_HZ=30
+
 # Task parameters (PLAN.md section 3, "deck-to-reader transfer").
 MAX_EPISODE_STEPS = 600  # 20s at CONTROL_HZ=30
 DECK_RANDOMIZATION_XY_M = 0.03  # +/-3cm

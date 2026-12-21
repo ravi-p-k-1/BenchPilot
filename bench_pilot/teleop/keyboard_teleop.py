@@ -1,0 +1,231 @@
+"""Keyboard teleop: drive the Panda arm live to record human demonstrations of
+deck_to_reader_transfer, in the exact same LeRobotDataset v3.0 schema
+record.py's scripted episodes use (so A6 can combine/compare the two).
+
+Must be run directly by a human in their own terminal (not through an automated
+tool) -- there's a real window to look at and real keys to press, same as
+scripts/teleop_window_check.py.
+
+Controls:
+  W/S        hand forward/back
+  A/D        hand left/right
+  R/F        hand up/down
+  Q/E        rotate wrist yaw
+  Space      toggle gripper open/closed
+  Enter      end episode -- saves ONLY if the task is actually complete
+             (same success check env.py uses); otherwise prints why it
+             didn't save and keeps the episode going
+  Backspace  discard the current episode and retry the SAME seed (a botched
+             attempt doesn't cost a random-placement variant)
+  Esc        quit
+
+Rendering: one render per control step, from the scene's own `front` camera
+(the same one record.py captures for scripted data) -- displayed live in the
+window AND captured for the dataset from the same draw call, not rendered
+twice. The live window is larger than the recorded frame (800x600 vs the
+240x320 IMG_H/IMG_W other episodes use) for visibility; the captured frame is
+downsized to match before it's added to the dataset, so image size matches
+the rest of the project exactly.
+
+Step sizes, seed range: see TELEOP_* in config.py -- first-guess defaults,
+tune by feel once actually driving it.
+"""
+
+from pathlib import Path
+
+import cv2
+import glfw
+import mujoco
+import numpy as np
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+from bench_pilot.config import (
+    CONTROL_HZ,
+    IMG_H,
+    IMG_W,
+    TELEOP_SEED_START,
+    TELEOP_TRANSLATION_STEP_M,
+    TELEOP_YAW_STEP_RAD,
+)
+from bench_pilot.env import BenchPilotEnv
+from bench_pilot.ik import down_facing_quat, solve_ik
+from bench_pilot.record import FEATURES, IMAGE_FEATURE, TASK
+
+DEFAULT_REPO_ID = "benchpilot/deck_to_reader_human"
+DEFAULT_ROOT = Path(__file__).resolve().parent.parent.parent / "data" / "deck_to_reader_human"
+WINDOW_W, WINDOW_H = 800, 600
+
+# held key -> (dx, dy, dz, dyaw) unit direction; scaled by the step sizes below.
+_KEY_DIRECTIONS: dict[int, tuple[float, float, float, float]] = {}
+
+
+def _register_keys() -> None:
+    _KEY_DIRECTIONS.update(
+        {
+            glfw.KEY_W: (1, 0, 0, 0),
+            glfw.KEY_S: (-1, 0, 0, 0),
+            glfw.KEY_A: (0, 1, 0, 0),
+            glfw.KEY_D: (0, -1, 0, 0),
+            glfw.KEY_R: (0, 0, 1, 0),
+            glfw.KEY_F: (0, 0, -1, 0),
+            glfw.KEY_Q: (0, 0, 0, 1),
+            glfw.KEY_E: (0, 0, 0, -1),
+        }
+    )
+
+
+class KeyboardTeleop:
+    def __init__(self) -> None:
+        self.env = BenchPilotEnv()  # render_images=False: we render ourselves below
+        self.held_keys: set[int] = set()
+        self.gripper_open = True
+        self.quit = False
+        self.save_requested = False
+        self.discard_requested = False
+
+        if not glfw.init():
+            raise RuntimeError("glfw.init() failed -- is WSLg GUI support working?")
+        self.window = glfw.create_window(WINDOW_W, WINDOW_H, "BenchPilot teleop", None, None)
+        if not self.window:
+            glfw.terminate()
+            raise RuntimeError("glfw.create_window() failed")
+        glfw.make_context_current(self.window)
+        glfw.set_key_callback(self.window, self._on_key)
+
+        self.cam = mujoco.MjvCamera()
+        self.cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
+        self.cam.fixedcamid = self.env.model.camera("front").id
+        self.opt = mujoco.MjvOption()
+        mujoco.mjv_defaultOption(self.opt)
+        self.scene = mujoco.MjvScene(self.env.model, maxgeom=10000)
+        self.context = mujoco.MjrContext(self.env.model, mujoco.mjtFontScale.mjFONTSCALE_150)
+
+    def _on_key(self, _window, key: int, _scancode, action: int, _mods) -> None:
+        if action == glfw.PRESS:
+            self.held_keys.add(key)
+            if key == glfw.KEY_SPACE:
+                self.gripper_open = not self.gripper_open
+            elif key == glfw.KEY_ENTER:
+                self.save_requested = True
+            elif key == glfw.KEY_BACKSPACE:
+                self.discard_requested = True
+            elif key == glfw.KEY_ESCAPE:
+                self.quit = True
+        elif action == glfw.RELEASE:
+            self.held_keys.discard(key)
+
+    def _render_and_capture(self) -> np.ndarray:
+        width, height = glfw.get_framebuffer_size(self.window)
+        viewport = mujoco.MjrRect(0, 0, width, height)
+        mujoco.mjv_updateScene(
+            self.env.model, self.env.data, self.opt, None, self.cam, mujoco.mjtCatBit.mjCAT_ALL, self.scene
+        )
+        mujoco.mjr_render(viewport, self.scene, self.context)
+        rgb = np.empty((height, width, 3), dtype=np.uint8)
+        mujoco.mjr_readPixels(rgb, None, viewport, self.context)
+        rgb = np.flipud(rgb)  # mjr_readPixels is bottom-up (OpenGL convention)
+        glfw.swap_buffers(self.window)
+        return rgb
+
+    def _cartesian_delta(self) -> np.ndarray:
+        delta = np.zeros(4)  # dx, dy, dz, dyaw
+        for key in self.held_keys:
+            direction = _KEY_DIRECTIONS.get(key)
+            if direction:
+                delta += direction
+        delta[:3] *= TELEOP_TRANSLATION_STEP_M
+        delta[3] *= TELEOP_YAW_STEP_RAD
+        return delta
+
+    def _reset_episode(self, seed: int):
+        obs, info = self.env.reset(seed=seed)
+        target_pos = self.env.data.xpos[self.env._hand_body_id].copy()
+        target_yaw = 0.0
+        self.gripper_open = True
+        return obs, target_pos, target_yaw
+
+    def run(self, repo_id: str = DEFAULT_REPO_ID, root: Path = DEFAULT_ROOT) -> None:
+        dataset = LeRobotDataset.create(
+            repo_id=repo_id,
+            fps=CONTROL_HZ,
+            features={**FEATURES, **IMAGE_FEATURE},
+            root=root,
+            robot_type="franka_panda",
+            use_videos=False,
+        )
+
+        seed = TELEOP_SEED_START
+        episodes_saved = 0
+        obs, target_pos, target_yaw = self._reset_episode(seed)
+
+        print("Teleop running -- click the window to focus it, then drive.")
+        print("W/S/A/D/R/F move, Q/E rotate, Space gripper, Enter save, Backspace discard, Esc quit.")
+
+        while not glfw.window_should_close(self.window) and not self.quit:
+            glfw.poll_events()
+
+            dx, dy, dz, dyaw = self._cartesian_delta()
+            target_pos = target_pos + np.array([dx, dy, dz])
+            target_yaw += dyaw
+
+            desired_quat = down_facing_quat(target_yaw)
+            current_q = self.env.data.qpos[self.env._arm_qpos_adr].copy()
+            res = solve_ik(self.env.model, self.env.data, target_pos, desired_quat, q_init=current_q, max_iters=20)
+            self.env.data.qpos[self.env._arm_qpos_adr] = current_q
+            mujoco.mj_forward(self.env.model, self.env.data)
+
+            gripper_width = self.env._max_width if self.gripper_open else 0.0
+            action = np.append(res.qpos, gripper_width).astype(np.float32)
+
+            state_before = obs
+            frame = self._render_and_capture()
+            frame_small = cv2.resize(frame, (IMG_W, IMG_H), interpolation=cv2.INTER_AREA)
+
+            obs, reward, terminated, truncated, info = self.env.step(action)
+            dataset.add_frame(
+                {
+                    "observation.state": state_before.astype(np.float32),
+                    "observation.images.front": frame_small,
+                    "action": action,
+                    "task": TASK,
+                }
+            )
+
+            if terminated:  # env.py: terminated is exactly info["success"]
+                dataset.save_episode()
+                episodes_saved += 1
+                print(f"Saved episode {episodes_saved} (seed {seed}).")
+                seed += 1
+                obs, target_pos, target_yaw = self._reset_episode(seed)
+            elif truncated:
+                dataset.clear_episode_buffer()
+                print(f"Timed out without success -- retrying seed {seed}.")
+                obs, target_pos, target_yaw = self._reset_episode(seed)
+            elif self.save_requested:
+                self.save_requested = False
+                if info["success"]:
+                    dataset.save_episode()
+                    episodes_saved += 1
+                    print(f"Saved episode {episodes_saved} (seed {seed}).")
+                    seed += 1
+                    obs, target_pos, target_yaw = self._reset_episode(seed)
+                else:
+                    print("Not successful yet (plate not placed / gripper not open / arm not home) -- keep going, or Backspace to discard.")
+            elif self.discard_requested:
+                self.discard_requested = False
+                dataset.clear_episode_buffer()
+                print(f"Discarded -- retrying seed {seed}.")
+                obs, target_pos, target_yaw = self._reset_episode(seed)
+
+        dataset.finalize()
+        glfw.terminate()
+        print(f"Done. {episodes_saved} episode(s) saved to {root}")
+
+
+def main() -> None:
+    _register_keys()
+    KeyboardTeleop().run()
+
+
+if __name__ == "__main__":
+    main()

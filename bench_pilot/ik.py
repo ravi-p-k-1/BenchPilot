@@ -18,6 +18,20 @@ import numpy as np
 ARM_JOINT_NAMES = [f"joint{i}" for i in range(1, 8)]
 
 
+def down_facing_quat(yaw: float) -> np.ndarray:
+    """Quat for the hand pointing straight down, opening axis rotated `yaw`
+    radians about world z. Shared by the scripted expert (expert.py) and
+    keyboard teleop (teleop/keyboard_teleop.py) -- both drive the hand in this
+    same top-down, yaw-only orientation convention."""
+    y_axis = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
+    z_axis = np.array([0.0, 0.0, -1.0])
+    x_axis = np.cross(y_axis, z_axis)
+    rot = np.column_stack([x_axis, y_axis, z_axis])
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, rot.flatten())
+    return quat
+
+
 @dataclass
 class IKResult:
     qpos: np.ndarray  # 7 arm joint angles

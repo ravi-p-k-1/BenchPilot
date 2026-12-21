@@ -70,7 +70,7 @@ import numpy as np
 
 from bench_pilot.config import SUCCESS_POS_TOL_M
 from bench_pilot.env import BenchPilotEnv
-from bench_pilot.ik import solve_ik
+from bench_pilot.ik import down_facing_quat, solve_ik
 
 HOVER_CLEARANCE_M = 0.15  # height above the plate/nest for approach waypoints
 GRASP_CLEARANCE_M = 0.11  # empirically swept (0.085-0.11): 0.10 (grasp_check.py's
@@ -142,18 +142,6 @@ def _plate_yaw(data, plate_body_id: int) -> float:
     return float(np.arctan2(2 * (quat[0] * quat[3]), 1 - 2 * (quat[3] ** 2)))
 
 
-def _down_facing_quat(yaw: float) -> np.ndarray:
-    """Quat for the hand pointing straight down, opening axis aligned with a plate
-    whose short axis has been rotated `yaw` radians about world z (see NOTES.md)."""
-    y_axis = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
-    z_axis = np.array([0.0, 0.0, -1.0])
-    x_axis = np.cross(y_axis, z_axis)
-    rot = np.column_stack([x_axis, y_axis, z_axis])
-    quat = np.zeros(4)
-    mujoco.mju_mat2Quat(quat, rot.flatten())
-    return quat
-
-
 _LIVE_TRACKED_PHASES = {"above_plate", "descend_60", "descend_30", "descend_to_plate"}
 
 
@@ -187,15 +175,15 @@ class ScriptedExpert:
     def _live_plate_target(self, phase_name: str) -> tuple[np.ndarray, np.ndarray]:
         env = self.env
         plate_pos = env.data.xpos[env._plate_body_id].copy()
-        grasp_quat = _down_facing_quat(_plate_yaw(env.data, env._plate_body_id))
+        grasp_quat = down_facing_quat(_plate_yaw(env.data, env._plate_body_id))
         height = GRASP_CLEARANCE_M + self._DESCENT_HEIGHT_FRACTION[phase_name] * HOVER_CLEARANCE_M
         return plate_pos + np.array([0, 0, height]), grasp_quat
 
     def _capture_grasp_and_build_static_targets(self) -> None:
         env = self.env
         plate_pos = env.data.xpos[env._plate_body_id].copy()
-        grasp_quat = _down_facing_quat(_plate_yaw(env.data, env._plate_body_id))
-        place_quat = _down_facing_quat(0.0)
+        grasp_quat = down_facing_quat(_plate_yaw(env.data, env._plate_body_id))
+        place_quat = down_facing_quat(0.0)
 
         lifted = (plate_pos + np.array([0, 0, GRASP_CLEARANCE_M + HOVER_CLEARANCE_M]), grasp_quat)
         reoriented = (plate_pos + np.array([0, 0, GRASP_CLEARANCE_M + HOVER_CLEARANCE_M]), place_quat)
@@ -240,7 +228,7 @@ class ScriptedExpert:
         tolerance or when the miss is large enough that a rigid push isn't the
         right tool -- see PUSH_SKIP_BELOW_M / PUSH_SKIP_ABOVE_M."""
         env = self.env
-        place_quat = _down_facing_quat(0.0)
+        place_quat = down_facing_quat(0.0)
         current_hand_pos = env.data.xpos[env._hand_body_id].copy()
 
         plate_pos = env.data.xpos[env._plate_body_id][:2].copy()
