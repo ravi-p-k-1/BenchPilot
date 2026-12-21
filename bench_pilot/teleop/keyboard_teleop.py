@@ -6,18 +6,24 @@ Must be run directly by a human in their own terminal (not through an automated
 tool) -- there's a real window to look at and real keys to press, same as
 scripts/teleop_window_check.py.
 
+Each episode starts idle (scene visible, nothing stepping or recording, step
+budget not ticking) so there's a moment to get oriented before committing --
+press Enter when ready. Enter means something different depending on state,
+same as a lot of games use one confirm key for "start"/"continue":
+
 Controls:
-  W/S        hand forward/back
-  A/D        hand left/right
-  R/F        hand up/down
-  Q/E        rotate wrist yaw
-  Space      toggle gripper open/closed
-  Enter      end episode -- saves ONLY if the task is actually complete
-             (same success check env.py uses); otherwise prints why it
-             didn't save and keeps the episode going
-  Backspace  discard the current episode and retry the SAME seed (a botched
-             attempt doesn't cost a random-placement variant)
-  Esc        quit
+  Enter      WHILE IDLE: start the episode (recording begins now).
+             WHILE ACTIVE: end episode -- saves ONLY if the task is actually
+             complete (same success check env.py uses); otherwise prints why
+             it didn't save and keeps the episode going.
+  W/S        hand forward/back               } only do anything
+  A/D        hand left/right                 } once the episode
+  R/F        hand up/down                    } is active (after
+  Q/E        rotate wrist yaw                } Enter has started it)
+  Space      toggle gripper open/closed      }
+  Backspace  (while active) discard the current episode and retry the SAME
+             seed (a botched attempt doesn't cost a random-placement variant)
+  Esc        quit, any time
 
 Rendering: one render per control step, from the scene's own `front` camera
 (the same one record.py captures for scripted data) -- displayed live in the
@@ -89,6 +95,7 @@ class KeyboardTeleop:
         self.quit = False
         self.save_requested = False
         self.discard_requested = False
+        self.active = False  # waiting for Enter to start -- nothing steps/records until then
 
         if not glfw.init():
             raise RuntimeError("glfw.init() failed -- is WSLg GUI support working?")
@@ -110,14 +117,19 @@ class KeyboardTeleop:
     def _on_key(self, _window, key: int, _scancode, action: int, _mods) -> None:
         if action == glfw.PRESS:
             self.held_keys.add(key)
-            if key == glfw.KEY_SPACE:
-                self.gripper_open = not self.gripper_open
-            elif key == glfw.KEY_ENTER:
-                self.save_requested = True
-            elif key == glfw.KEY_BACKSPACE:
-                self.discard_requested = True
-            elif key == glfw.KEY_ESCAPE:
+            if key == glfw.KEY_ESCAPE:
                 self.quit = True
+            elif not self.active:
+                if key == glfw.KEY_ENTER:
+                    self.active = True  # start -- nothing else does anything until this
+                    print("Recording...")
+            else:
+                if key == glfw.KEY_SPACE:
+                    self.gripper_open = not self.gripper_open
+                elif key == glfw.KEY_ENTER:
+                    self.save_requested = True
+                elif key == glfw.KEY_BACKSPACE:
+                    self.discard_requested = True
         elif action == glfw.RELEASE:
             self.held_keys.discard(key)
 
@@ -219,12 +231,16 @@ class KeyboardTeleop:
         step_in_episode = 0
         obs, target_pos, target_yaw = self._reset_episode(seed)
 
-        print("Teleop running -- click the window to focus it, then drive.")
+        print("Teleop running -- click the window to focus it.")
         print("W/S/A/D/R/F move, Q/E rotate, Space gripper, Enter save, Backspace discard, Esc quit.")
-        self._print_status(step_in_episode)
+        print(f"Press Enter when ready to start episode (seed {seed}).")
 
         while not glfw.window_should_close(self.window) and not self.quit:
             glfw.poll_events()
+
+            if not self.active:
+                self._render_and_capture()  # keeps the live view updating; not recorded
+                continue
 
             dx, dy, dz, dyaw = self._cartesian_delta()
             target_pos = target_pos + np.array([dx, dy, dz])
@@ -256,18 +272,17 @@ class KeyboardTeleop:
             if step_in_episode % STATUS_PRINT_EVERY_N_STEPS == 0:
                 self._print_status(step_in_episode)
 
+            episode_ended = False
             if terminated:  # env.py: terminated is exactly info["success"]
                 dataset.save_episode()
                 episodes_saved += 1
                 print(f"Saved episode {episodes_saved} (seed {seed}).")
                 seed += 1
-                obs, target_pos, target_yaw = self._reset_episode(seed)
-                step_in_episode = 0
+                episode_ended = True
             elif truncated:
                 dataset.clear_episode_buffer()
                 print(f"Timed out without success -- retrying seed {seed}.")
-                obs, target_pos, target_yaw = self._reset_episode(seed)
-                step_in_episode = 0
+                episode_ended = True
             elif self.save_requested:
                 self.save_requested = False
                 if info["success"]:
@@ -275,16 +290,20 @@ class KeyboardTeleop:
                     episodes_saved += 1
                     print(f"Saved episode {episodes_saved} (seed {seed}).")
                     seed += 1
-                    obs, target_pos, target_yaw = self._reset_episode(seed)
-                    step_in_episode = 0
+                    episode_ended = True
                 else:
                     print("Not successful yet (plate not placed / gripper not open / arm not home) -- keep going, or Backspace to discard.")
             elif self.discard_requested:
                 self.discard_requested = False
                 dataset.clear_episode_buffer()
                 print(f"Discarded -- retrying seed {seed}.")
+                episode_ended = True
+
+            if episode_ended:
                 obs, target_pos, target_yaw = self._reset_episode(seed)
                 step_in_episode = 0
+                self.active = False
+                print(f"Press Enter when ready to start episode (seed {seed}).")
 
         dataset.finalize()
         glfw.terminate()
