@@ -1,6 +1,6 @@
 # HANDOFF_STATUS — BenchPilot
 
-_Last updated: 2026-12-20_
+_Last updated: 2026-12-21_
 
 ## Current phase
 Part A — Robot learning (December). **A0, A1, A2, A3 are done** (as of 2026-12-19).
@@ -12,14 +12,13 @@ forward: the expert's 95/100 is exactly at the gate threshold with zero margin**
 known-but-unfixed issues (push corner-wedging, grip loss from actuator ringing on a few
 marginal grasps) still account for the remaining ~5 failures; not re-investigated this
 session, just not re-blocking `record.py` since it only records successful episodes.
-A3's deliverable 6 (replay/render pass for images) is still outstanding — explicitly the
-lowest-priority A3 item per `docs/specs/A3.md`, deferred to whenever image capture is
-actually needed. **A4's infrastructure is now fully proven end-to-end** (as of
-2026-12-20) — IAM permissions correct, and a real `g6.xlarge` Spot instance was
-launched, `bootstrap.sh` verified via direct SSH (repo clones, `requirements.lock`
-installs with the right torch/torchvision versions, CUDA confirmed visible to torch
--- `NVIDIA L4`), and cleanly terminated with zero residual resources. **Nothing left
-to de-risk on the infra side — next real step is the actual training run.** Note:
+A3's deliverable 6 (replay/render pass for images) is **no longer deferred — it turned
+out to be required, not optional polish** (see A4 section below): `record.py` now
+supports `--with-images`. **A4's first real training run succeeded end-to-end**
+(2026-12-21): ACT trained for real (3000 steps, loss 0.806) on a 20-episode
+image-included dataset on a real `g6.xlarge` Spot instance; checkpoint downloaded
+locally to `checkpoints/act_scripted_20/003000/`; instance terminated, zero residual
+resources. **Only `bench_pilot/evaluate.py` remains before A4 is fully closed.** Note:
 `PLAN.md`/`HANDOFF_STATUS.md` live under `docs/` and `A1.md`/`A2.md`/`A3.md` under
 `docs/specs/`, matching `PLAN.md` §4's layout.
 
@@ -382,16 +381,48 @@ EBS volumes. Full detail in `NOTES.md`.
 tested against the real account with nothing left behind. No more infra unknowns
 before the real training run.
 
+## A4: first real training run succeeds end-to-end (2026-12-21)
+Hit a real architectural blocker, not a typo: ACT's `validate_features()` rejects a
+state-only policy input (`observation.state` alone isn't enough -- requires an
+image or an `environment_state` feature). Root cause is real, not just an API
+quirk: the task randomizes the plate's position, so a joint-state-only policy has
+no way to perceive the one thing that varies between episodes -- exactly why
+`PLAN.md` always required the `front` camera. Extended `bench_pilot/record.py` with
+`--with-images` (reruns the deterministic scripted expert with rendering on, rather
+than writing a separate replay-from-saved-actions path) and recorded 20 episodes
+with images (~31 min locally -- a deliberately small batch to de-risk cheaply before
+committing to the full 100, which at the measured ~96s/episode rate would take
+~2.5-2.7 hours; full/bigger datasets for A6 are a separate follow-up).
+
+Two more real issues found training for real: (1) `lerobot-train` defaults to
+`policy.push_to_hub=true`, requiring a `repo_id` -- fixed with
+`--policy.push_to_hub=false` (also correctly avoids publishing to HF before the
+contract check clears); (2) the 100k-step default would have taken ~18+ hours on
+this tiny dataset -- caught after confirming real GPU steps were executing, stopped
+it (hit and fixed a classic `pkill -f` self-matching bug), relaunched with explicit
+`--steps=3000 --save_freq=1000`.
+
+**Training completed successfully**: all 3000 steps, checkpoints at 1000/2000/3000,
+final loss 0.806. A `terminate called without an active exception` after "End of
+training" was already logged is a benign shutdown-time crash, not a failure -- the
+checkpoint was already on disk. Synced to S3 (590.9 MiB) and downloaded locally to
+`checkpoints/act_scripted_20/003000/`. Instance terminated, zero residual resources
+independently reverified. Full detail in `NOTES.md`.
+
+**Standing instructions tightened further this session**: Ravi now wants an
+explicit ask-and-wait (not just a heads-up) before any AWS resource
+create/delete, AND before starting any long-running task (training runs, long
+batch/render jobs) regardless of whether AWS is involved -- both duration
+estimates this session (training time, image-recording time) were wrong when
+first given, which is exactly why.
+
 ## Next step
-**Move on to the actual A4 training run.** Record ~100 real training episodes
-locally (`bench_pilot/record.py --episodes 100` -- no GPU needed, physics-only),
-upload the dataset to the S3 bucket, launch the instance (with the SSH key for
-visibility), train ACT via `lerobot-train` pointed at that dataset, sync the
-resulting checkpoint back down, build `bench_pilot/evaluate.py` to run it against
-the 50 held-out `EVAL_SEEDS` and report a real success rate + save eval videos,
-then terminate and confirm nothing's left running (tell Ravi before/after each real
-resource change, per his standing instruction). Full deliverable list in
-`docs/specs/A4.md`.
+**Build `bench_pilot/evaluate.py`** -- the last A4 deliverable. Load the
+`checkpoints/act_scripted_20/003000/` checkpoint, run it against the 50 held-out
+`EVAL_SEEDS` in `BenchPilotEnv`, report a real success rate, save eval videos. No
+quality expectations for this specific checkpoint (20 episodes / 3000 steps is a
+pipeline-proof run, not a converged policy) -- the point is confirming the eval
+loop itself works. Full deliverable list in `docs/specs/A4.md`.
 
 Below this point are older "next step" entries, left for history:
 

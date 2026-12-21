@@ -658,6 +658,62 @@ bootstrap/terminate all verified working end-to-end against the real account, GP
 confirmed visible to torch. Nothing left to de-risk on the plumbing side before the
 real training run.
 
+## A4 — first real training run succeeds end-to-end (2026-12-20/21)
+
+**Found a real, architectural training blocker, not a config typo.** First attempt
+to train ACT on the state+action-only dataset failed validation:
+`ValueError: You must provide at least one image or the environment state among
+the inputs.` ACT's `validate_features()` rejects a policy fed only
+`observation.state`. This isn't just an API quirk to work around -- the task
+randomizes the plate's position every episode, so a policy that only sees its own
+joint angles has no way to perceive the one thing that varies between episodes.
+This is exactly why `PLAN.md`'s locked observation spec always included a `front`
+camera as required; A3 had deferred the "replay/render pass" (deliverable 6) that
+would add it, and it turned out not to be optional polish.
+
+**Extended `bench_pilot/record.py` with `--with-images`** rather than writing a
+separate replay script, since the sim is fully deterministic given a seed --
+re-running the scripted expert with rendering on IS the replay. Full
+rationale/design in the `record.py` commit and NOTES entry above (timing findings:
+raw image storage vs video encoding made no measurable difference -- ~96s/episode
+either way, confirming MuJoCo rendering itself is the bottleneck, matching A2's
+original ~7.6-19 FPS finding; my first theory that video encoding was the
+bottleneck was wrong). Recorded 20 episodes with images (~31 min locally) rather
+than the full 100, specifically to de-risk the training pipeline cheaply before
+committing more time -- full 100-episode (or A6's ~300-episode `scripted-full`)
+image recording is a separate, bigger problem flagged for later (~2.5-8 hours
+locally at this rate; worth checking if EC2 rendering is faster, since A2's
+slowness finding was WSL2-passthrough-specific, not necessarily true on a real
+Linux GPU box).
+
+**Second training blocker, also real**: `lerobot-train` defaults to
+`policy.push_to_hub=true`, which then requires a `repo_id`. Fixed with
+`--policy.push_to_hub=false` -- also a good catch independent of the crash, since
+we explicitly must not publish to HF until the contract check clears.
+
+**Third issue: the 100k-step default would have taken ~18+ hours** at the observed
+~1-2 steps/sec on this tiny 20-episode dataset. Caught after confirming the job was
+actually running (real GPU steps, ACT + ResNet18 vision backbone loading
+correctly) -- stopped it (hit a `pkill -f` self-matching gotcha killing the SSH
+session instead of the target process; fixed with the standard `[l]erobot-train`
+bracket trick) and relaunched with explicit `--steps=3000 --save_freq=1000`.
+
+**Result: training completed successfully.** All 3000 steps, checkpoints saved at
+1000/2000/3000, final loss 0.806 at step 3000. A `terminate called without an
+active exception` appeared in the log AFTER "End of training" was already logged --
+a benign CUDA/DataLoader-worker shutdown-time crash, not a training failure; the
+checkpoint was already written to disk by that point. Synced the final checkpoint
+to S3 (590.9 MiB) and downloaded it locally to `checkpoints/act_scripted_20/003000/`
+(gitignored). Instance terminated, independently reverified zero residual volumes.
+
+**A4's pipeline is now proven completely end-to-end**: IAM, launch, bootstrap,
+image-inclusive recording, real ACT training with a real checkpoint, and clean
+teardown have all actually happened against the real account. Only
+`bench_pilot/evaluate.py` (load the checkpoint, run the 50 held-out `EVAL_SEEDS`,
+report success rate + save videos) remains before A4 is fully closed. No real
+quality expectations for THIS checkpoint -- 20 episodes / 3000 steps is a proof run,
+not a converged policy.
+
 ## Known rough edges
 
 **Known rough edge, not blocking (A2):** the `wrist` camera (mounted in `panda.xml`'s `hand`
