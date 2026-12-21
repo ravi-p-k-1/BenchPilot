@@ -145,16 +145,26 @@ class KeyboardTeleop:
         return obs, target_pos, target_yaw
 
     def run(self, repo_id: str = DEFAULT_REPO_ID, root: Path = DEFAULT_ROOT) -> None:
-        dataset = LeRobotDataset.create(
-            repo_id=repo_id,
-            fps=CONTROL_HZ,
-            features={**FEATURES, **IMAGE_FEATURE},
-            root=root,
-            robot_type="franka_panda",
-            use_videos=False,
-        )
+        # A teleop session is meant to be run many times over (collecting demos
+        # across more than one sitting), unlike record.py's typical one-shot full
+        # regeneration -- resume an existing dataset at this path rather than
+        # demanding a fresh one every time (LeRobotDataset.create() refuses to run
+        # against a path that already exists, by design, as a safety guard).
+        root = Path(root)
+        if root.exists():
+            dataset = LeRobotDataset.resume(repo_id=repo_id, root=root)
+            print(f"Resuming existing dataset at {root} ({dataset.num_episodes} episode(s) so far).")
+        else:
+            dataset = LeRobotDataset.create(
+                repo_id=repo_id,
+                fps=CONTROL_HZ,
+                features={**FEATURES, **IMAGE_FEATURE},
+                root=root,
+                robot_type="franka_panda",
+                use_videos=False,
+            )
 
-        seed = TELEOP_SEED_START
+        seed = TELEOP_SEED_START + dataset.num_episodes
         episodes_saved = 0
         obs, target_pos, target_yaw = self._reset_episode(seed)
 
