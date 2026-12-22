@@ -77,8 +77,8 @@ def _register_keys() -> None:
         {
             glfw.KEY_W: (1, 0, 0, 0),
             glfw.KEY_S: (-1, 0, 0, 0),
-            glfw.KEY_A: (0, 1, 0, 0),
-            glfw.KEY_D: (0, -1, 0, 0),
+            glfw.KEY_A: (0, -1, 0, 0),
+            glfw.KEY_D: (0, 1, 0, 0),
             glfw.KEY_R: (0, 0, 1, 0),
             glfw.KEY_F: (0, 0, -1, 0),
             glfw.KEY_Q: (0, 0, 0, 1),
