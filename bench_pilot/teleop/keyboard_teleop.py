@@ -163,7 +163,7 @@ class KeyboardTeleop:
         self.gripper_open = True
         return obs, target_pos, target_yaw
 
-    def _print_status(self, step: int) -> None:
+    def _print_status(self, step: int, target_yaw: float) -> None:
         """Live feedback on exactly the five conditions env.py's own
         _check_success() checks -- each shown as (value vs threshold) PASS/FAIL,
         not rounded numbers a human has to eyeball against a remembered
@@ -198,7 +198,19 @@ class KeyboardTeleop:
         touching = env._plate_touching_gripper()
         not_touching_ok = not touching
 
+        # Pre-grasp alignment -- not one of the 5 success conditions (those are
+        # about the END state), but the thing that actually determines whether
+        # descending will cleanly straddle the plate or just bump into its edge:
+        # the gripper's full opening (92mm) only clears the plate's short axis
+        # (85.48mm) by ~3mm per side, so both the horizontal position AND the yaw
+        # need to be close before going down. No fabricated PASS/FAIL threshold
+        # here (unlike the 5 above) -- the real tolerance depends on exactly how
+        # straight your descent is too, so these are just raw numbers to judge by.
+        hand_plate_xy = float(np.linalg.norm(hand_pos[:2] - plate_pos[:2]))
+        yaw_vs_plate = min(_angle_diff_deg(target_yaw, plate_yaw), _angle_diff_deg(target_yaw, plate_yaw + np.pi))
+
         print(f"  [step {step}/{MAX_EPISODE_STEPS}]")
+        print(f"    hand->plate (xy):  {hand_plate_xy:.4f}m   | hand yaw vs plate: {yaw_vs_plate:.1f} deg off  (line up both before descending to grasp)")
         print(f"    plate->reader:  {plate_dist:.4f}m  (need < {SUCCESS_POS_TOL_M:.4f}m)  {mark(pos_ok)}")
         print(f"    plate yaw off:  {yaw_err:.2f} deg  (need < {SUCCESS_YAW_TOL_DEG} deg)  {mark(yaw_ok)}")
         print(f"    gripper width:  {width_frac:.1%} open  (need > {GRIPPER_OPEN_FRACTION:.0%})  {mark(gripper_ok)}")
@@ -270,7 +282,7 @@ class KeyboardTeleop:
             )
             step_in_episode += 1
             if step_in_episode % STATUS_PRINT_EVERY_N_STEPS == 0:
-                self._print_status(step_in_episode)
+                self._print_status(step_in_episode, target_yaw)
 
             episode_ended = False
             if terminated:  # env.py: terminated is exactly info["success"]
