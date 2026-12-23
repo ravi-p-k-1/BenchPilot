@@ -3,22 +3,19 @@
 _Last updated: 2026-12-22_
 
 ## RESUME HERE NEXT SESSION
-**A5 is now FULLY done, including the real deliverable**: Ravi collected and
-confirmed **50/50 real human demonstration episodes** (not just a tool-works check)
--- `data/deck_to_reader_human/`, 50 episodes, 22,742 frames, verified reloadable
-with correct schema. Quality checked directly from the data (not assumed): episode
-lengths show a real learning curve (497.9 frames avg for episodes 0-9, settling to
-~430 avg by episodes 20-49), all comfortably under the 600-step cap, gripper
-behavior confirmed clean/manual (no automatic anything) via spot-checks across
-three separate sessions. **Next real milestone is A6** (the experiment matrix) --
-no spec drafted yet, draft one and get Ravi's OK before building, per usual
-workflow. Open questions to resolve as part of that: how to get the rest of the
-scripted data A6 needs at scale (current scripted data is only 20 image-included
-episodes from A4's proof run; A6 wants scripted-25/50/full(~300)), and whether
-EC2-side rendering is worth checking for that given local image-recording runs at
-only ~96s/episode. Also still pending (Ravi's own action): resubmitting the AWS
-Service Quota increase (16 vCPUs, for A6 parallelism) -- see the dedicated section
-below for exact steps, not yet done as of this update.
+**A6 is in progress.** AWS Service Quota increase approved (16 vCPUs, was 8) --
+A6's training phase can run 4-way parallel, no longer a scheduling constraint.
+The first real A6 deliverable is done: tested EC2 rendering speed for real
+(~13s/episode vs ~96s/episode locally, 7.4x faster) and recorded the full
+~300-episode `scripted-full` dataset on EC2 (yellow plate, `--with-images`), hit
+and fixed a real EC2 disk-space failure partway through (see `NOTES.md` for the
+`uv` hardlink-cache gotcha), then downloaded it locally to
+`data/deck_to_reader_scripted_full/` -- verified 300 episodes / 151,500 frames,
+schema matches the human dataset. Test/record EC2 instance terminated
+(AWS-confirmed), old white-plate scripted dataset deleted from S3 (Ravi's
+go-ahead). **Next real step**: build `bench_pilot/experiment/merge_datasets.py`
+and `bench_pilot/experiment/eval_baseline.py` (both local, no AWS cost) -- see
+"Next step" below for the full remaining A6 deliverable list.
 
 ## Current phase
 Part A — Robot learning (December). **A0, A1, A2, A3 are done** (as of 2026-12-19).
@@ -516,34 +513,33 @@ the middle -- no end-of-session fatigue/degradation. Max length 584/600 steps,
 comfortably clear of the cap throughout.
 
 ## Next step
-**Draft and get Ravi's OK on an A6 spec** (none exists yet) -- the experiment
-matrix: human-25/50, scripted-25/50/full(~300), mixed 25+25/50+50, trained on ACT
-(all conditions) and Diffusion Policy (the 50-demo and mixed-50+50 conditions),
-evaluated on the same 50 held-out `EVAL_SEEDS`, scripted expert as a baseline row.
-Real open questions to settle as part of that spec, not just build around silently:
-- **Scripted data at scale**: only 20 image-included scripted episodes exist (from
-  A4's proof run). A6 needs 25/50/300 -- recording 300 locally at the measured
-  ~96s/episode rate would take ~8 hours. Worth checking whether EC2-side rendering
-  is actually faster before committing to that (A2's slowness finding was WSL2-
-  passthrough-specific, never tested on a real Linux GPU box).
-- **Human data is capped at 50** (today's real collection) -- fine for human-25/50,
-  but means there's no human equivalent of scripted-full; matches `PLAN.md`'s
-  experiment matrix design, which only asks for scripted-full, not human-full.
-- **A4's 20-episode checkpoint was a proof run only** (3000 steps, not meant to
-  perform well) -- A6's real conditions need full training runs, likely at
-  `lerobot-train`'s own default schedule this time, not a truncated one.
+A6 spec is drafted and approved (`docs/specs/A6.md`). Deliverable 1 (scripted
+data at scale) is done -- see the A6 section above. Remaining deliverables, in
+build order (per the spec's "prove it small before scaling" approach):
+1. **`bench_pilot/experiment/merge_datasets.py`** -- builds `mixed-25+25` and
+   `mixed-50+50` by copying episode slices from the local human and scripted
+   datasets into new `LeRobotDataset`s.
+2. **`bench_pilot/experiment/eval_baseline.py`** -- runs the scripted expert
+   against `EVAL_SEEDS` (not `EXPERT_TRAIN_SEEDS`, which is what
+   `scripts/eval_expert.py` hardcodes) for a fair baseline row.
+3. Verify Diffusion Policy's `lerobot-train` config in isolation (same spirit as
+   A4's ACT introspection) before relying on it inside `run_condition.py`.
+4. **`bench_pilot/experiment/run_condition.py`** -- parameterized launch/train/
+   sync/terminate, reusing A4's proven launch/bootstrap/terminate scripts.
+   Datasets get uploaded to S3 once each (4 distinct datasets: human-50,
+   scripted-full, mixed-25+25, mixed-50+50 -- never one combined blob; human-25/
+   scripted-25/scripted-50 are episode-range slices of the two raw sets) as part
+   of building this script; each launched instance pulls only the one dataset
+   its condition needs. Prove on the two cheapest conditions (human-25,
+   scripted-25, both ACT) before committing to all 10 runs.
+5. Full 10-run matrix, evaluation pass on all checkpoints, results table + plot
+   in `bench_pilot/experiment/results/`.
 
-## AWS Service Quota -- still pending, Ravi's action (flagged again 2026-12-21)
-16 vCPUs requested for G/VT instances during A0, only 8 auto-approved. Not a
-blocker through A5 (one instance at a time only ever needs 4 vCPUs) but matters
-for **A6**, which wants up to 4 Spot instances in parallel -- capped at 2-way
-instead of 4-way until this is resolved. Manual review for G/VT family increases
-typically takes 1-3 business days, so this should go in before A6's window
-(`PLAN.md` §5: Dec 21-27) gets much further along. Steps: Service Quotas console
-(region switched to us-east-1) -> Amazon EC2 -> "Running On-Demand G and VT
-instances" -> request increase to 16 -> repeat for "All G and VT Spot Instance
-Requests" -> both likely need a short written justification given they exceed
-auto-approval. Still not submitted as of this update.
+## AWS Service Quota -- approved, resolved (2026-12-22)
+Requested 16 vCPUs for G/VT instances during A0 (only 8 auto-approved initially).
+**Ravi confirmed the increase came back approved to 16 vCPUs** -- A6's training
+phase can now run up to 4 Spot instances in parallel instead of 2-way. No longer
+a blocker or open action item.
 
 Below this point are older "next step" entries, left for history:
 

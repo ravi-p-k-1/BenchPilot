@@ -854,3 +854,63 @@ fixes found only by actually driving it) and the real deliverable (50 verified
 human demonstrations) are done. Next real milestone is A6 -- see
 `HANDOFF_STATUS.md` for the open questions to resolve before drafting that spec.
 
+## A6 — EC2 render speed test settles local-vs-EC2; scripted-full (300 ep) recorded (2026-12-22)
+
+AWS Service Quota increase (flagged pending since A0/A5) came back **approved to
+16 vCPUs** (was 8) -- removes the scheduling constraint on A6's training phase
+(4-way parallel now possible instead of 2-way).
+
+**EC2 rendering speed test, resolved the open "local vs EC2" question with real
+numbers, not assumption.** Launched an on-demand `g6.xlarge` (Spot capacity
+failures again, same as A4 -- switched to on-demand after 4 failed attempts, each
+free since billing only starts once an instance is actually running). First
+attempt failed trivially: the instance's bootstrap had cloned the repo before
+Ravi pushed 17 local commits (including the whole `--with-images` feature) --
+`git pull`ed the instance's `/opt/benchpilot` checkout once Ravi pushed, no need
+to relaunch. 10-episode timed test: **~13s/episode on EC2 vs ~96s/episode
+locally -- a 7.4x speedup.** Decision: record the real 300-episode
+`scripted-full` set on EC2 (~65min estimated vs ~8hr locally), not local.
+
+**Hit a real disk-space failure on the full 300-episode run** -- crashed at
+episode ~95/300 with `OSError: [Errno 28] No space left on device`. The
+`g6.xlarge`'s root EBS volume is only 29GB, and `--with-images` data is large
+(~36MB/episode measured). Diagnosed with `du -h -d 2 /`: `/opt/pytorch` (7.5GB,
+base Deep Learning AMI's bundled env, separate from our own `uv` venv at
+`/opt/benchpilot/.venv`), `/root/.cache` (5.4GB), two `/tmp` dataset dirs (3.4GB
+partial scripted-full + 363MB from the render test). **Real gotcha: deleting
+`/root/.cache` freed zero disk space.** `uv` installs by hardlinking from its
+global wheel cache into each venv rather than copying -- `/root/.cache/uv` and
+`/opt/benchpilot/.venv` were sharing inodes for the torch/cuda wheels, so `du`
+was attributing the same physical blocks to whichever directory it happened to
+scan, and removing one hardlink doesn't free anything while another still
+references the same data. Confirmed via `du -h -d1 /opt` before/after: `/opt`
+grew by exactly as much as `/root` shrank. Properly freed space by deleting
+`/opt/pytorch` instead (confirmed first via `$PATH`, `/etc/environment`,
+`/etc/profile.d/`, and `/etc/systemd/system/` greps, plus checking our venv's
+own `torch.__file__` -- genuinely unreferenced by anything in this project) --
+freed 7.5GB, enough headroom (12GB avail) for the full ~10.8GB dataset. Retried;
+**all 300 episodes recorded successfully in 50m27s** (~10.1s/episode, even
+faster than the 10-episode sample). Benign `libtorchcodec` load warning in the
+log (falls back to `pyav` automatically) -- not a real issue, same as A4.
+
+Downloaded the dataset to `data/deck_to_reader_scripted_full/` (11GB) --
+verified: 300 episodes, 151,500 frames, same schema as the human dataset
+(action/state/image shapes all match). Terminated the test/record instance
+(`i-05ad51f8da4d312d3`), AWS-confirmed `terminated` state. Deleted the old
+20-episode white-plate scripted dataset from S3
+(`s3://benchpilot-training-326204937163/datasets/deck_to_reader_scripted/`,
+Ravi's explicit go-ahead) -- left the `act_scripted_20` checkpoint under
+`checkpoints/` in the same bucket untouched, since that's a legitimate A4 proof
+artifact, not a plate-color-consistency issue.
+
+**Planned data flow for the rest of A6** (clarified for Ravi, worth recording
+here too): datasets are recorded/merged/verified locally, then each of the 4
+distinct datasets needed (human-50, scripted-full, mixed-25+25, mixed-50+50--
+NOT one single mixed blob) gets uploaded to S3 once as part of building
+`run_condition.py`. Each training EC2 instance pulls only the one dataset its
+condition needs straight from S3 (using the instance's own IAM role, already
+scoped to that bucket from A4) -- avoids relying on the laptop staying connected
+during multi-hour/multi-instance training. Checkpoints come back the same way
+A4 proved: synced to S3, then also pulled down locally into `checkpoints/` for
+`evaluate.py`.
+
