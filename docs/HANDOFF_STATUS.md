@@ -1,18 +1,24 @@
 # HANDOFF_STATUS — BenchPilot
 
-_Last updated: 2026-12-21 (A5 in progress, continuing next session)_
+_Last updated: 2026-12-22_
 
 ## RESUME HERE NEXT SESSION
-**A5 (teleop) is built but not yet confirmed to produce a real saved episode.**
-Ravi has test-driven it (movement works, status feedback works, idle/start state
-works) but has not yet successfully completed a full task and gotten an episode to
-actually save. Next session: have him try again with the current build (exact
-command: `cd ~/BenchPilot && source .venv/bin/activate && python -m
-bench_pilot.teleop.keyboard_teleop`) and confirm at least one real episode saves
-and reloads correctly -- that's what closes A5 per `docs/specs/A5.md`. The 50-demo
-collection itself is a separate follow-up, not required to close A5. Also still
-pending (Ravi's own action, not blocking A5): resubmitting the AWS Service Quota
-increase (16 vCPUs for A6) -- see the dedicated section below for exact steps.
+**A5 is now FULLY done, including the real deliverable**: Ravi collected and
+confirmed **50/50 real human demonstration episodes** (not just a tool-works check)
+-- `data/deck_to_reader_human/`, 50 episodes, 22,742 frames, verified reloadable
+with correct schema. Quality checked directly from the data (not assumed): episode
+lengths show a real learning curve (497.9 frames avg for episodes 0-9, settling to
+~430 avg by episodes 20-49), all comfortably under the 600-step cap, gripper
+behavior confirmed clean/manual (no automatic anything) via spot-checks across
+three separate sessions. **Next real milestone is A6** (the experiment matrix) --
+no spec drafted yet, draft one and get Ravi's OK before building, per usual
+workflow. Open questions to resolve as part of that: how to get the rest of the
+scripted data A6 needs at scale (current scripted data is only 20 image-included
+episodes from A4's proof run; A6 wants scripted-25/50/full(~300)), and whether
+EC2-side rendering is worth checking for that given local image-recording runs at
+only ~96s/episode. Also still pending (Ravi's own action): resubmitting the AWS
+Service Quota increase (16 vCPUs, for A6 parallelism) -- see the dedicated section
+below for exact steps, not yet done as of this update.
 
 ## Current phase
 Part A — Robot learning (December). **A0, A1, A2, A3 are done** (as of 2026-12-19).
@@ -484,23 +490,48 @@ renderer, never an actual on-screen window).
    is genuinely true -- confirmed the automatic per-step success check still fires
    too, Enter is an additional manual check layered on top, not a replacement).
 
-**Not yet confirmed**: a real completed episode actually saving and reloading
-correctly. Movement, status feedback, and the idle/start flow all work; Ravi
-hasn't yet landed a full successful placement with the current (faster, better-
-informed) build. Full detail of all four fixes in `NOTES.md`.
+Two more real fixes same session, both from Ravi actually driving it further:
+5. **Plate color** changed to yellow (`assets/labware/plate.xml`) -- the original
+   light gray/lavender was hard to spot against the scene's blue-gray floor and
+   teal reader nest. Cosmetic only, applies automatically to any future recording
+   (scripted or teleop) since both load the same `scene.xml` -> `plate.xml`.
+6. **Pre-grasp alignment** -- Ravi found the gripper kept bumping the plate's edge
+   instead of straddling it cleanly. Root cause: the gripper's full opening (92mm)
+   only clears the plate's short axis (85.48mm) by ~3mm per side, and teleop has no
+   automatic yaw-alignment like the scripted expert does (`down_facing_quat` fed
+   from a human-controlled `target_yaw`, not the plate's actual yaw). Added
+   `hand->plate (xy)` distance and `hand yaw vs plate` to the status printout so
+   there's something to align both against before descending.
+
+**A5 is now FULLY closed -- tool built AND the real 50-episode deliverable done.**
+Verified directly from the data (not assumed): `data/deck_to_reader_human/` has
+exactly 50 episodes, 22,742 frames, correct schema (action/state/image shapes all
+match the scripted dataset's). Spot-checked gripper behavior across three separate
+sessions (the original archived 4, a random sample of the first 19, and the full
+50) -- every transition is a clean, discrete 0.0/0.0920 jump, consistent with pure
+manual `Space`-toggle control, no automatic/environmental release anywhere. Episode
+lengths show a real learning curve: 497.9 frames avg for episodes 0-9, settling to
+a stable ~430 avg by episodes 20-49, with the last 10 (433.1 avg) just as good as
+the middle -- no end-of-session fatigue/degradation. Max length 584/600 steps,
+comfortably clear of the cap throughout.
 
 ## Next step
-**Resume A5 next session**: have Ravi try driving again with the current build
-(`python -m bench_pilot.teleop.keyboard_teleop`) and confirm at least one real
-episode saves + reloads correctly -- that closes A5 per `docs/specs/A5.md` (the
-full 50-demo collection is a separate follow-up, not required to close it).
-
-Separately still undecided, not blocking A5: whether to record A4's full
-scripted dataset (100+ episodes, ~2.5-2.7 hrs locally) and retrain for a checkpoint
-worth evaluating at full scale, vs. treating A4's proof-of-pipeline state as
-sufficient for now and moving on. If proceeding, also worth checking whether
-EC2-side rendering is faster than local before committing to a multi-hour render
-for A6's eventual ~300-episode `scripted-full`.
+**Draft and get Ravi's OK on an A6 spec** (none exists yet) -- the experiment
+matrix: human-25/50, scripted-25/50/full(~300), mixed 25+25/50+50, trained on ACT
+(all conditions) and Diffusion Policy (the 50-demo and mixed-50+50 conditions),
+evaluated on the same 50 held-out `EVAL_SEEDS`, scripted expert as a baseline row.
+Real open questions to settle as part of that spec, not just build around silently:
+- **Scripted data at scale**: only 20 image-included scripted episodes exist (from
+  A4's proof run). A6 needs 25/50/300 -- recording 300 locally at the measured
+  ~96s/episode rate would take ~8 hours. Worth checking whether EC2-side rendering
+  is actually faster before committing to that (A2's slowness finding was WSL2-
+  passthrough-specific, never tested on a real Linux GPU box).
+- **Human data is capped at 50** (today's real collection) -- fine for human-25/50,
+  but means there's no human equivalent of scripted-full; matches `PLAN.md`'s
+  experiment matrix design, which only asks for scripted-full, not human-full.
+- **A4's 20-episode checkpoint was a proof run only** (3000 steps, not meant to
+  perform well) -- A6's real conditions need full training runs, likely at
+  `lerobot-train`'s own default schedule this time, not a truncated one.
 
 ## AWS Service Quota -- still pending, Ravi's action (flagged again 2026-12-21)
 16 vCPUs requested for G/VT instances during A0, only 8 auto-approved. Not a

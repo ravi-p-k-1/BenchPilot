@@ -798,9 +798,59 @@ Four real problems found only once Ravi actually drove it, not from code review:
    transitions correctly: idle -> W key does nothing -> Enter -> active -> Space
    toggles gripper -> Backspace sets discard.
 
-**Not yet confirmed**: an actual completed episode saving and reloading correctly
-end-to-end. Movement, status feedback, and idle/start all verified working in
-isolation; Ravi hadn't yet landed a full successful placement with the
-latest (faster, better-instrumented) build by the end of this session. Picking
-this up next session -- see `HANDOFF_STATUS.md`.
+**Continued same session -- two more real fixes, then the actual 50-episode
+collection:**
+
+5. **Plate color -> yellow** (`assets/labware/plate.xml`). The original light
+   gray/lavender (`0.85 0.85 0.92`) was genuinely hard to spot against the scene's
+   blue-gray floor and teal reader nest. Pure cosmetic change (material rgba only,
+   zero physics effect) -- but it's in `scene.xml`'s include chain, so it applies
+   automatically to any future recording, scripted or human, without a second
+   change. Does NOT retroactively recolor already-recorded image datasets (pixels
+   are already baked in).
+6. **Pre-grasp alignment feedback.** Ravi: "how do I figure out whether the plate
+   is right in between the grippers... otherwise it just bumps into the plate."
+   Real geometry problem, not a control-feel issue: the gripper's full 92mm
+   opening only clears the plate's 85.48mm short axis by ~3mm per side, and unlike
+   the scripted expert (which always re-solves `down_facing_quat` from the plate's
+   OWN measured yaw), teleop's yaw is purely human-controlled -- nothing
+   auto-aligns it. Added `hand->plate (xy)` distance and `hand yaw vs plate` to
+   `_print_status`, deliberately with no fabricated PASS/FAIL threshold (unlike
+   the 5 end-state conditions) since the real workable tolerance also depends on
+   how straight the subsequent descent is.
+
+**Then: archived the first 4 episodes (renamed, not deleted) and restarted
+from episode 1** on the improved build, per Ravi's request, plus swapped the A/D
+direction mapping (pure key-remap, zero effect on anything else -- confirmed by
+inspection, IK/physics/recording don't know which key triggered a delta).
+
+**A "did the gripper auto-open?" investigation, resolved directly from data, not
+guessing:** Ravi noticed the plate reliably released right as he reached position
+and asked if some auto-open function existed. Checked the actual code first (no
+such function exists -- `gripper_open` only changes via the `Space` key handler)
+and then the actual recorded action data for all 4 archived episodes: every
+gripper-width value is a clean binary jump between 0.0 and 0.0920, matching
+exactly 2 toggles per clean episode (close to grab, open to release) or 4 for one
+episode with a quick re-grab -- fully consistent with deliberate manual toggles,
+zero evidence of anything automatic. Likely explanation for why it *felt*
+automatic: success can trigger (auto-save + reset to the next episode) on the
+very next step after opening the gripper, so the whole cascade happens in one
+instant.
+
+**Final result: 50/50 real human episodes collected and verified.**
+`data/deck_to_reader_human/`: 50 episodes, 22,742 frames, schema matches the
+scripted dataset exactly (`action`/`observation.state`/`observation.images.front`
+all the same shapes). Re-ran the same gripper-toggle sanity check on a random
+sample of 5 from the first 19, then confirmed the full 50 reload correctly --
+same clean manual-toggle pattern held throughout, no anomalies at any checkpoint
+(19, 30, 50 episodes). Episode-length trend across the full set: 497.9 frames avg
+for episodes 0-9, dropping to a stable ~424-436 avg from episode 20 onward and
+staying there through the last 10 (433.1 avg) -- a real learning curve with no
+end-of-session fatigue or quality drop. Max length 584/600 steps -- comfortably
+clear of the truncation cap even at its longest.
+
+**A5 is fully closed**: both the tool (built, iterated through 6 real usability
+fixes found only by actually driving it) and the real deliverable (50 verified
+human demonstrations) are done. Next real milestone is A6 -- see
+`HANDOFF_STATUS.md` for the open questions to resolve before drafting that spec.
 
