@@ -21,7 +21,7 @@ import torch
 from lerobot.policies.act.modeling_act import ACTPolicy
 from lerobot.policies.factory import make_pre_post_processors
 
-from bench_pilot.config import EVAL_SEEDS
+from bench_pilot.config import CONTROL_HZ, EVAL_SEEDS
 from bench_pilot.env import BenchPilotEnv
 from bench_pilot.record import TASK
 
@@ -59,7 +59,7 @@ def _obs_to_batch(state: np.ndarray, frame: np.ndarray, device: str) -> dict:
     }
 
 
-def run_episode(env: BenchPilotEnv, policy, preprocessor, postprocessor, seed: int, device: str, frames: list | None) -> bool:
+def run_episode(env: BenchPilotEnv, policy, preprocessor, postprocessor, seed: int, device: str, frames: list | None) -> tuple[bool, int]:
     obs, info = env.reset(seed=seed)
     policy.reset()
 
@@ -77,7 +77,7 @@ def run_episode(env: BenchPilotEnv, policy, preprocessor, postprocessor, seed: i
 
         obs, reward, terminated, truncated, info = env.step(action_np)
 
-    return bool(info["success"])
+    return bool(info["success"]), env._steps
 
 
 def _write_video(frames: list[np.ndarray], path: Path, fps: int) -> None:
@@ -102,12 +102,15 @@ def evaluate(
     env = BenchPilotEnv(render_images=True)
 
     successes = 0
+    success_steps = []
     for i, seed in enumerate(seeds):
         save_video = video_dir is not None and i < num_videos
         frames = [] if save_video else None
 
-        success = run_episode(env, policy, preprocessor, postprocessor, seed, device, frames)
+        success, steps = run_episode(env, policy, preprocessor, postprocessor, seed, device, frames)
         successes += int(success)
+        if success:
+            success_steps.append(steps)
         print(f"seed {seed}: {'SUCCESS' if success else 'fail'}")
 
         if save_video:
@@ -115,6 +118,9 @@ def evaluate(
 
     rate = successes / len(seeds)
     print(f"\nsuccess rate: {successes}/{len(seeds)} = {rate:.1%}")
+    if success_steps:
+        mean_time_s = (sum(success_steps) / len(success_steps)) / CONTROL_HZ
+        print(f"mean time-to-success: {mean_time_s:.2f}s ({sum(success_steps) / len(success_steps):.1f} steps)")
     return rate
 
 
