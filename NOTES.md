@@ -914,3 +914,30 @@ during multi-hour/multi-instance training. Checkpoints come back the same way
 A4 proved: synced to S3, then also pulled down locally into `checkpoints/` for
 `evaluate.py`.
 
+**Built `bench_pilot/experiment/merge_datasets.py` and `eval_baseline.py`**
+(both local, no AWS cost). `merge_datasets.py` copies episode slices from two
+source datasets into a new `LeRobotDataset` via `get_raw_item()`/`add_frame()`
+rather than touching parquet files directly. One real wrinkle: `get_raw_item()`
+returns images already converted to a CHW float32/255 tensor (the library's own
+"load as tensor" step, applied even with no augmentation transforms set), not
+the HWC uint8 numpy array `add_frame()`/`record.py` expect -- converted back
+with `.round()` before re-adding (the exact inverse of `evaluate.py`'s own
+uint8->float32 conversion for policy input). Verified the round-trip is
+bit-exact, not just close, via `tests/test_merge_datasets.py` (builds two tiny
+synthetic image-included datasets, merges them, asserts the merged image
+array-equals the source). Also added mean-time-to-success reporting to
+`evaluate.py` (previously only reported success rate) so `eval_baseline.py`'s
+scripted-expert baseline row uses the exact same metric/units as every learned
+condition will.
+
+**Ran the real scripted-expert baseline against the full 50 `EVAL_SEEDS`**
+(not `EXPERT_TRAIN_SEEDS` -- that would let the baseline peek at seeds the
+learned policies never train on): **45/50 = 90.0%, mean time-to-success
+16.83s (505 steps)**. Lower than the 95/100 EXPERT_TRAIN_SEEDS gate number --
+expected, not a bug: the gate's 95/100 has zero margin to begin with (2 known
+open issues, corner-wedging push and actuator-ringing grip loss, explain the
+difference), and `EVAL_SEEDS` is a different, non-overlapping 50-seed sample,
+so some rate drift between the two seed sets is normal sampling variance on
+top of those known issues -- not re-investigated now per A6's explicit
+out-of-scope item, since 90% isn't "meaningfully below 95%."
+

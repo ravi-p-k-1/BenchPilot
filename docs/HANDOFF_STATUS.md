@@ -5,17 +5,28 @@ _Last updated: 2026-12-22_
 ## RESUME HERE NEXT SESSION
 **A6 is in progress.** AWS Service Quota increase approved (16 vCPUs, was 8) --
 A6's training phase can run 4-way parallel, no longer a scheduling constraint.
-The first real A6 deliverable is done: tested EC2 rendering speed for real
-(~13s/episode vs ~96s/episode locally, 7.4x faster) and recorded the full
-~300-episode `scripted-full` dataset on EC2 (yellow plate, `--with-images`), hit
-and fixed a real EC2 disk-space failure partway through (see `NOTES.md` for the
-`uv` hardlink-cache gotcha), then downloaded it locally to
-`data/deck_to_reader_scripted_full/` -- verified 300 episodes / 151,500 frames,
-schema matches the human dataset. Test/record EC2 instance terminated
-(AWS-confirmed), old white-plate scripted dataset deleted from S3 (Ravi's
-go-ahead). **Next real step**: build `bench_pilot/experiment/merge_datasets.py`
-and `bench_pilot/experiment/eval_baseline.py` (both local, no AWS cost) -- see
-"Next step" below for the full remaining A6 deliverable list.
+Done so far:
+- Tested EC2 rendering speed for real (~13s/episode vs ~96s/episode locally,
+  7.4x faster) and recorded the full ~300-episode `scripted-full` dataset on EC2
+  (yellow plate, `--with-images`), hit and fixed a real EC2 disk-space failure
+  partway through (see `NOTES.md` for the `uv` hardlink-cache gotcha), then
+  downloaded it locally to `data/deck_to_reader_scripted_full/` -- verified 300
+  episodes / 151,500 frames, schema matches the human dataset. Test/record EC2
+  instance terminated (AWS-confirmed), old white-plate scripted dataset deleted
+  from S3 (Ravi's go-ahead).
+- Built `bench_pilot/experiment/merge_datasets.py` (builds the mixed-25+25/
+  50+50 conditions; image round-trip verified bit-exact via
+  `tests/test_merge_datasets.py`) and `bench_pilot/experiment/eval_baseline.py`.
+  Also added mean-time-to-success reporting to `evaluate.py` so it matches.
+- **Ran the real scripted-expert baseline on the full 50 `EVAL_SEEDS`: 45/50 =
+  90.0%, mean time-to-success 16.83s.** This is the baseline row for A6's
+  results table -- not re-investigated further (2 known open issues explain
+  the gap from the 95/100 gate number; 90% isn't "meaningfully below 95%" per
+  A6's own out-of-scope note).
+
+**Next real step**: verify Diffusion Policy's `lerobot-train` config in
+isolation, then build `bench_pilot/experiment/run_condition.py` -- see "Next
+step" below for the full remaining A6 deliverable list.
 
 ## Current phase
 Part A — Robot learning (December). **A0, A1, A2, A3 are done** (as of 2026-12-19).
@@ -513,18 +524,14 @@ the middle -- no end-of-session fatigue/degradation. Max length 584/600 steps,
 comfortably clear of the cap throughout.
 
 ## Next step
-A6 spec is drafted and approved (`docs/specs/A6.md`). Deliverable 1 (scripted
-data at scale) is done -- see the A6 section above. Remaining deliverables, in
-build order (per the spec's "prove it small before scaling" approach):
-1. **`bench_pilot/experiment/merge_datasets.py`** -- builds `mixed-25+25` and
-   `mixed-50+50` by copying episode slices from the local human and scripted
-   datasets into new `LeRobotDataset`s.
-2. **`bench_pilot/experiment/eval_baseline.py`** -- runs the scripted expert
-   against `EVAL_SEEDS` (not `EXPERT_TRAIN_SEEDS`, which is what
-   `scripts/eval_expert.py` hardcodes) for a fair baseline row.
-3. Verify Diffusion Policy's `lerobot-train` config in isolation (same spirit as
-   A4's ACT introspection) before relying on it inside `run_condition.py`.
-4. **`bench_pilot/experiment/run_condition.py`** -- parameterized launch/train/
+A6 spec is drafted and approved (`docs/specs/A6.md`). Deliverables 1
+(scripted data at scale), 2 (`merge_datasets.py`), and 5 (scripted baseline:
+45/50 = 90.0% on `EVAL_SEEDS`, mean time-to-success 16.83s) are done -- see
+the A6 section above. Remaining, in build order (per the spec's "prove it
+small before scaling" approach):
+1. Verify Diffusion Policy's `lerobot-train` config in isolation (same spirit
+   as A4's ACT introspection) before relying on it inside `run_condition.py`.
+2. **`bench_pilot/experiment/run_condition.py`** -- parameterized launch/train/
    sync/terminate, reusing A4's proven launch/bootstrap/terminate scripts.
    Datasets get uploaded to S3 once each (4 distinct datasets: human-50,
    scripted-full, mixed-25+25, mixed-50+50 -- never one combined blob; human-25/
@@ -532,8 +539,8 @@ build order (per the spec's "prove it small before scaling" approach):
    of building this script; each launched instance pulls only the one dataset
    its condition needs. Prove on the two cheapest conditions (human-25,
    scripted-25, both ACT) before committing to all 10 runs.
-5. Full 10-run matrix, evaluation pass on all checkpoints, results table + plot
-   in `bench_pilot/experiment/results/`.
+3. Full 10-run matrix, evaluation pass on all checkpoints, results table + plot
+   in `bench_pilot/experiment/results/` (11 rows total with the baseline).
 
 ## AWS Service Quota -- approved, resolved (2026-12-22)
 Requested 16 vCPUs for G/VT instances during A0 (only 8 auto-approved initially).
